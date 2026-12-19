@@ -1,0 +1,10 @@
+#!/bin/bash
+# hde-theme <name> : switch the whole desktop look. Goes through the config system:
+# theme pack values (corner radius, fonts) + your overrides are re-resolved, then labwc and waybar reload.
+# Test setup: HDE_LABWC_DIR=~/.config/labwc-test (default) and HDE_LABWC_PID=<nested labwc pid> (LABWC_PID also works)
+dir="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+t="$1"
+[ -n "$t" ] && [ -f "$dir/themes/$t/theme.conf" ] || { echo "usage: hde-theme $(cd "$dir/themes" && for d in */; do [ -f "$d/theme.conf" ] && printf '%s|' "${d%/}"; done | sed 's/|$//')" >&2; exit 1; }
+[ -n "$LABWC_PID" ] && export HDE_LABWC_PID="${HDE_LABWC_PID:-$LABWC_PID}"
+[ -n "$HDE_RC" ] && export HDE_LABWC_DIR="${HDE_LABWC_DIR:-$(dirname "$HDE_RC")}"
+exec "$dir/hde-config" set theme.name "$t"

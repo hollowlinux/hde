@@ -1,0 +1,11 @@
+{
+  "name": "bottom",
+  "layer": "top",
+  "position": "bottom",
+  "height": 30,
+  "modules-left": ["custom/start", "wlr/taskbar"],
+  "modules-right": ["clock"],
+  "custom/start": { "format": "start", "tooltip": false },
+  "wlr/taskbar": { "format": "{icon}", "icon-size": 20, "on-click": "minimize-raise", "on-click-middle": "close", "tooltip": false },
+  "clock": { "format": "{:%H:%M:%S}", "interval": 1, "tooltip": false }
+}

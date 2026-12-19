@@ -1,0 +1,501 @@
+#!/usr/bin/env python3
+"""hde-taskbar: hde's bottom bar (start button + task buttons) with a right-click menu and pinned apps.
+
+waybar's wlr/taskbar can't do this (no custom menu, no pinning), so this draws the same bar itself:
+  - the window list comes straight from labwc (wlr-foreign-toplevel-management, spoken over a plain socket,
+    no extra libraries)
+  - styled by the same generated waybar style.css (#custom-start, #taskbar button, menu, menuitem ...)
+  - left click: raise / minimize.  middle click: close.  right click: close / pin to bar / move to workspace
+  - pinned apps live in ~/.config/hde/taskbar-pinned (one .desktop id per line)
+hde-config writes ~/.config/hde/generated/waybar/taskbar.json and sends SIGUSR2 to reload."""
+import os, sys, json, socket, struct, signal, subprocess
+
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GtkLayerShell", "0.1")
+from gi.repository import Gtk, Gdk, GLib, Gio, GtkLayerShell
+
+HOME = os.path.expanduser("~")
+GEN = os.environ.get("HDE_GEN_DIR", f"{HOME}/.config/hde/generated") + "/waybar"
+PINS = f"{HOME}/.config/hde/taskbar-pinned"
+IGNORE = {"hde-calendar", "hde-clock"}      # transient popups, not tasks
+MAXIMIZED, MINIMIZED, ACTIVATED, FULLSCREEN = 0, 1, 2, 3
+
+
+def log(*a):
+    print("hde-taskbar:", *a, file=sys.stderr, flush=True)
+
+
+# ------------------------------------------------------------ wayland wire ----
+def _pad(n):
+    return (n + 3) & ~3
+
+
+def enc_str(s):
+    b = s.encode() + b"\0"
+    return struct.pack("<I", len(b)) + b + b"\0" * (_pad(len(b)) - len(b))
+
+
+def dec_str(body, off):
+    n, = struct.unpack_from("<I", body, off)
+    return body[off + 4: off + 4 + max(n - 1, 0)].decode("utf-8", "replace"), off + 4 + _pad(n)
+
+
+def dec_arr(body, off):
+    n, = struct.unpack_from("<I", body, off)
+    return body[off + 4: off + 4 + n], off + 4 + _pad(n)
+
+
+_last_snd = 0.0
+
+
+def play_sound(ev):
+    """theme sound for a window event; skipped if one just played (minimizing everything at once = one sound)"""
+    global _last_snd
+    import time
+    now = time.monotonic()
+    if now - _last_snd < 0.3:
+        return
+    _last_snd = now
+    try:
+        subprocess.Popen([os.path.join(os.path.dirname(os.path.realpath(__file__)), "hde-sound"), "play", ev],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        pass
+
+
+class Top:
+    __slots__ = ("id", "title", "app_id", "state", "ready", "was_min")
+
+    def __init__(self, i):
+        self.id, self.title, self.app_id, self.state, self.ready, self.was_min = i, "", "", set(), False, False
+
+
+class Wl:
+    """just enough wayland for zwlr_foreign_toplevel_manager_v1: list the windows, activate/minimize/close one."""
+
+    def __init__(self, changed):
+        self.changed = changed
+        name = os.environ.get("WAYLAND_DISPLAY", "wayland-0")
+        path = name if name.startswith("/") else os.path.join(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"), name)
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.connect(path)
+        self.buf, self.nid, self.mgr, self.seat, self.tops = b"", 1, None, None, {}
+        self.reg = self._new()
+        self._send(1, 1, struct.pack("<I", self.reg))                 # wl_display.get_registry
+        GLib.io_add_watch(self.sock.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self._ready)
+
+    def _new(self):
+        self.nid += 1
+        return self.nid
+
+    def _send(self, oid, op, payload=b""):
+        try:
+            self.sock.sendall(struct.pack("<II", oid, ((8 + len(payload)) << 16) | op) + payload)
+        except OSError as e:
+            log("send failed:", e)
+
+    def _bind(self, name, iface, ver):
+        i = self._new()
+        self._send(self.reg, 0, struct.pack("<I", name) + enc_str(iface) + struct.pack("<II", ver, i))
+        return i
+
+    def _ready(self, fd, cond):
+        if cond & (GLib.IO_HUP | GLib.IO_ERR):
+            log("compositor went away")
+            Gtk.main_quit()
+            return False
+        try:
+            data = self.sock.recv(65536, socket.MSG_DONTWAIT)
+        except BlockingIOError:
+            return True
+        if not data:
+            log("compositor closed the connection")
+            Gtk.main_quit()
+            return False
+        self.buf += data
+        while len(self.buf) >= 8:
+            oid, w = struct.unpack_from("<II", self.buf, 0)
+            size = w >> 16
+            if size < 8 or len(self.buf) < size:
+                break
+            body, op = self.buf[8:size], w & 0xFFFF
+            self.buf = self.buf[size:]
+            try:
+                self._event(oid, op, body)
+            except (struct.error, ValueError) as e:
+                log("bad event", oid, op, e)
+        return True
+
+    def _event(self, oid, op, b):
+        if oid == 1:                                                  # wl_display
+            if op == 0:
+                obj, code = struct.unpack_from("<II", b, 0)
+                log("wayland error on", obj, "code", code, dec_str(b, 8)[0])
+            return
+        if oid == self.reg:                                           # wl_registry.global
+            if op == 0:
+                name, = struct.unpack_from("<I", b, 0)
+                iface, off = dec_str(b, 4)
+                ver, = struct.unpack_from("<I", b, off)
+                if iface == "zwlr_foreign_toplevel_manager_v1" and not self.mgr:
+                    self.mgr = self._bind(name, iface, min(ver, 3))
+                elif iface == "wl_seat" and not self.seat:
+                    self.seat = self._bind(name, iface, 1)
+            return
+        if oid == self.mgr:
+            if op == 0:                                               # toplevel(new_id)
+                tid, = struct.unpack_from("<I", b, 0)
+                self.tops[tid] = Top(tid)
+            return
+        t = self.tops.get(oid)
+        if t is None:
+            return
+        if op == 0:
+            t.title = dec_str(b, 0)[0]
+        elif op == 1:
+            t.app_id = dec_str(b, 0)[0]
+        elif op == 4:
+            arr = dec_arr(b, 0)[0]
+            t.state = set(struct.unpack(f"<{len(arr) // 4}I", arr))
+        elif op == 5:                                                 # done
+            mn = MINIMIZED in t.state
+            if t.ready and mn != t.was_min and t.app_id not in IGNORE:   # minimized / restored, whatever caused it
+                play_sound("minimize" if mn else "restore")
+            t.was_min = mn
+            t.ready = True
+            self.changed()
+        elif op == 6:                                                 # closed
+            self._send(oid, 7)                                        # destroy
+            del self.tops[oid]
+            self.changed()
+
+    # requests on a toplevel handle
+    def activate(self, t):
+        if self.seat:
+            self._send(t.id, 4, struct.pack("<I", self.seat))
+
+    def minimize(self, t, on):
+        self._send(t.id, 2 if on else 3)
+
+    def close(self, t):
+        self._send(t.id, 5)
+
+    def windows(self):
+        return [t for t in self.tops.values() if t.ready and t.app_id not in IGNORE]
+
+
+# ------------------------------------------------------------------- apps ----
+_index = None
+
+
+def _keys(a):
+    did = (a.get_id() or "").lower()
+    did = did[:-8] if did.endswith(".desktop") else did
+    wm = (a.get_startup_wm_class() or "").lower()
+    ex = os.path.basename(a.get_executable() or "").lower()
+    return [{did}, {wm}, {ex}, {did.split(".")[-1]}]
+
+
+def match_ids(info):
+    out = set().union(*_keys(info))
+    out.discard("")
+    return out
+
+
+def find_app(app_id):
+    """window app_id -> Gio.DesktopAppInfo (desktop id, StartupWMClass, executable, or last part of a reverse-dns id)"""
+    global _index
+    if not app_id:
+        return None
+    if _index is None:
+        _index = {}
+        apps = [a for a in Gio.AppInfo.get_all() if isinstance(a, Gio.DesktopAppInfo)]
+        for rank in range(4):
+            for a in apps:
+                for k in _keys(a)[rank]:
+                    if k:
+                        _index.setdefault(k, a)
+    return _index.get(app_id.lower())
+
+
+def load_pins():
+    try:
+        return [l.strip() for l in open(PINS) if l.strip()]
+    except OSError:
+        return []
+
+
+def save_pins(pins):
+    os.makedirs(os.path.dirname(PINS), exist_ok=True)
+    with open(PINS, "w") as f:
+        f.write("".join(p + "\n" for p in pins))
+
+
+def load_conf():
+    d = {"position": "bottom", "height": 30, "layer": "top", "icon_size": 20, "format": "{icon}", "tooltip": False,
+         "start_format": "start", "start_cmd": "", "workspaces": [str(i) for i in range(1, 9)], "bar_name": "bottom"}
+    try:
+        d.update(json.load(open(f"{GEN}/taskbar.json")))
+    except (OSError, ValueError) as e:
+        log("no taskbar.json, using defaults:", e)
+    return d
+
+
+# -------------------------------------------------------------------- bar ----
+class Bar:
+    def __init__(self):
+        self.c = load_conf()
+        self.btns, self.pending, self.menu = {}, False, None
+        self.wl = Wl(self.schedule)
+
+        scr = Gdk.Screen.get_default()
+        prov = Gtk.CssProvider()
+        try:
+            prov.load_from_path(f"{GEN}/style.css")
+        except GLib.Error as e:
+            log("css:", e.message)
+        Gtk.StyleContext.add_provider_for_screen(scr, prov, Gtk.STYLE_PROVIDER_PRIORITY_USER)
+        extra = Gtk.CssProvider()
+        extra.load_from_data(b"#taskbar button.pinned:not(.running) image { opacity: 0.6; }")
+        Gtk.StyleContext.add_provider_for_screen(scr, extra, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+        w = self.win = Gtk.Window()
+        w.set_name("waybar")
+        w.get_style_context().add_class(self.c["bar_name"])
+        w.set_decorated(False)
+        vis = scr.get_rgba_visual()
+        if vis:
+            w.set_visual(vis)
+        GtkLayerShell.init_for_window(w)
+        GtkLayerShell.set_namespace(w, "hde-taskbar")
+        GtkLayerShell.set_layer(w, {"background": GtkLayerShell.Layer.BACKGROUND, "bottom": GtkLayerShell.Layer.BOTTOM,
+                                    "overlay": GtkLayerShell.Layer.OVERLAY}.get(self.c["layer"], GtkLayerShell.Layer.TOP))
+        top = self.c["position"] == "top"
+        for edge, on in ((GtkLayerShell.Edge.LEFT, True), (GtkLayerShell.Edge.RIGHT, True),
+                         (GtkLayerShell.Edge.TOP, top), (GtkLayerShell.Edge.BOTTOM, not top)):
+            GtkLayerShell.set_anchor(w, edge, on)
+        GtkLayerShell.auto_exclusive_zone_enable(w)
+        w.set_size_request(-1, int(self.c["height"]))
+
+        root = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        start = Gtk.EventBox()
+        start.set_name("custom-start")
+        start.set_size_request(38, 38)
+        start.add(Gtk.Label(label=self.c["start_format"]))
+        start.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
+        start.connect("button-press-event", self.on_start)
+        start.connect("enter-notify-event", lambda x, e: x.set_state_flags(Gtk.StateFlags.PRELIGHT, False))
+        start.connect("leave-notify-event", lambda x, e: x.unset_state_flags(Gtk.StateFlags.PRELIGHT))
+        self.box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        self.box.set_name("taskbar")
+        root.pack_start(start, False, False, 0)
+        root.pack_start(self.box, False, False, 0)
+        w.add(root)
+        w.show_all()
+        self.schedule()
+
+    # ---- list of buttons: pinned apps first (running or not), then every other window
+    def entries(self):
+        wins, used, out = self.wl.windows(), set(), []
+        for pid in load_pins():
+            info = Gio.DesktopAppInfo.new(pid)
+            if info is None:
+                continue
+            ids = match_ids(info)
+            hs = [t for t in wins if t.id not in used and t.app_id.lower() in ids]
+            if hs:
+                used.add(hs[0].id)
+            out.append(("p:" + pid, pid, hs[0] if hs else None, info))
+        for t in wins:
+            if t.id not in used:
+                out.append((f"w:{t.id}", None, t, find_app(t.app_id)))
+        return out
+
+    def schedule(self):
+        if not self.pending:
+            self.pending = True
+            GLib.idle_add(self.refresh)
+
+    def refresh(self):
+        self.pending = False
+        seen = set()
+        for idx, (key, pid, t, info) in enumerate(self.entries()):
+            seen.add(key)
+            b = self.btns.get(key)
+            if b is None:
+                b = self.btns[key] = self.make_button()
+                self.box.pack_start(b, False, False, 0)
+                b.show_all()
+            b.hde.update(pid=pid, t=t, info=info)
+            self.box.reorder_child(b, idx)
+            self.style(b)
+        for key in [k for k in self.btns if k not in seen]:
+            self.btns.pop(key).destroy()
+        return False
+
+    def make_button(self):
+        b = Gtk.Button()
+        b.set_relief(Gtk.ReliefStyle.NONE)
+        inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        img = Gtk.Image()
+        inner.pack_start(img, False, False, 0)
+        lab = None
+        if "{title}" in self.c["format"]:
+            lab = Gtk.Label()
+            lab.set_ellipsize(3)
+            lab.set_max_width_chars(22)
+            inner.pack_start(lab, False, False, 0)
+        b.add(inner)
+        b.hde = {"img": img, "lab": lab, "sig": None}
+        b.connect("clicked", self.on_left)
+        b.connect("button-press-event", self.on_press)
+        return b
+
+    def style(self, b):
+        d = b.hde
+        t, info, pid = d["t"], d["info"], d["pid"]
+        ctx = b.get_style_context()
+        for c in ("active", "minimized", "maximized", "fullscreen", "pinned", "running"):
+            ctx.remove_class(c)
+        if pid:
+            ctx.add_class("pinned")
+        if t:
+            ctx.add_class("running")
+            for st, c in ((ACTIVATED, "active"), (MINIMIZED, "minimized"), (MAXIMIZED, "maximized"), (FULLSCREEN, "fullscreen")):
+                if st in t.state:
+                    ctx.add_class(c)
+        sig = (info.get_id() if info else None, t.app_id if t else None)
+        if d["sig"] != sig:
+            d["sig"] = sig
+            size = int(self.c["icon_size"])
+            gicon = info.get_icon() if info else None
+            if gicon is not None:
+                d["img"].set_from_gicon(gicon, Gtk.IconSize.BUTTON)
+            else:
+                theme = Gtk.IconTheme.get_default()
+                name = (t.app_id if t else "") or ""
+                d["img"].set_from_icon_name(name if name and theme.has_icon(name) else "application-x-executable", Gtk.IconSize.BUTTON)
+            d["img"].set_pixel_size(size)
+        title = t.title if t else (info.get_name() if info else "")
+        if d["lab"] is not None:
+            d["lab"].set_text(title or "")
+        if self.c["tooltip"]:
+            b.set_tooltip_text(title or None)
+        else:
+            b.set_has_tooltip(False)
+
+    # ---- clicks
+    def on_start(self, w, e):
+        if e.button == 1 and self.c["start_cmd"]:
+            subprocess.Popen(["sh", "-c", self.c["start_cmd"]], start_new_session=True, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True
+
+    def on_left(self, b):                                             # same as waybar's "minimize-raise"
+        t, info = b.hde["t"], b.hde["info"]
+        if t is None:
+            self.launch(info)
+        elif ACTIVATED in t.state and MINIMIZED not in t.state:
+            self.wl.minimize(t, True)
+        else:
+            if MINIMIZED in t.state:
+                self.wl.minimize(t, False)
+            self.wl.activate(t)
+
+    def on_press(self, b, e):
+        if e.type != Gdk.EventType.BUTTON_PRESS:
+            return False
+        if e.button == 2 and b.hde["t"]:
+            self.wl.close(b.hde["t"])
+            return True
+        if e.button == 3:
+            self.show_menu(b, e)
+            return True
+        return False
+
+    def launch(self, info):
+        if info is None:
+            return
+        try:
+            info.launch([], Gdk.Display.get_default().get_app_launch_context())
+        except GLib.Error as e:
+            log("launch failed:", e.message)
+
+    # ---- the right-click menu: close / pin to bar / move to workspace
+    def show_menu(self, b, ev):
+        d = b.hde
+        t, info, pid = d["t"], d["info"], d["pid"]
+        m = Gtk.Menu()
+
+        def add(label, fn, sensitive=True):
+            it = Gtk.MenuItem(label=label)
+            it.set_sensitive(sensitive)
+            it.connect("activate", lambda _w: fn())
+            m.append(it)
+            return it
+
+        if t is None:
+            add("open", lambda: self.launch(info))
+        else:
+            add("close", lambda: self.wl.close(t))
+        if pid:
+            add("unpin from bar", lambda: self.unpin(pid))
+        elif info is not None and info.get_id():
+            add("pin to bar", lambda: self.pin(info.get_id()))
+        else:
+            add("pin to bar (no launcher found)", lambda: None, False)
+        if t is not None:
+            sub = Gtk.Menu()
+            for i, name in enumerate(self.c["workspaces"][:9], 1):
+                it = Gtk.MenuItem(label=f"{i}  {name}" if name != str(i) else str(i))
+                it.connect("activate", lambda _w, n=i: self.move_to(t, n))
+                sub.append(it)
+            head = Gtk.MenuItem(label="move to workspace")
+            head.set_submenu(sub)
+            m.append(head)
+        m.show_all()
+        self.menu = m
+        top = self.c["position"] == "top"
+        m.popup_at_widget(b, Gdk.Gravity.SOUTH if top else Gdk.Gravity.NORTH,
+                          Gdk.Gravity.NORTH if top else Gdk.Gravity.SOUTH, ev)
+
+    def pin(self, desktop_id):
+        pins = load_pins()
+        if desktop_id not in pins:
+            save_pins(pins + [desktop_id])
+        self.schedule()
+
+    def unpin(self, desktop_id):
+        save_pins([p for p in load_pins() if p != desktop_id])
+        self.schedule()
+
+    def move_to(self, t, n):
+        """labwc has no ipc: focus the window, then press ctrl+alt+numpad-N (the SendToDesktop bind, follow=no)."""
+        def focus():
+            self.wl.activate(t)
+            GLib.timeout_add(220, press)
+            return False
+
+        def press():
+            subprocess.Popen(["wtype", "-M", "ctrl", "-M", "alt", "-k", f"KP_{n}", "-m", "alt", "-m", "ctrl"],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return False
+        GLib.timeout_add(250, focus)                                  # let the menu close first, or it takes the focus back
+
+
+def main():
+    if os.environ.get("XDG_SESSION_TYPE") == "x11":
+        sys.exit("hde-taskbar: wayland only")
+    Bar()
+
+    def reexec():                                                     # settings changed: start over, picks up taskbar.json + css
+        os.execv(sys.executable, [sys.executable] + sys.argv)
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR2, reexec)
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, Gtk.main_quit)
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,7 @@
+hollow default sound pack
+Original sounds, synthesized from scratch (no recordings of other works were used).
+Inspired by the feel of classic desktop sounds; not derived from any of them.
+
+Licensed under Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0).
+https://creativecommons.org/licenses/by-sa/4.0/
+Credit: hollowlinux.cc

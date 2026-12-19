@@ -1,0 +1,17 @@
+/* hde popups + settings colours, default theme */
+@define-color hde_bg #f6f7fa;
+@define-color hde_fg #1b1d26;
+@define-color hde_light #e8eaf1;
+@define-color hde_dark #d6d9e3;
+@define-color hde_sel #4a57d9;
+@define-color hde_selfg #ffffff;
+@define-color hde_muted #6a6f80;
+@define-color hde_dim #a3a8b8;
+window { background: @hde_bg; }
+label, button { font-family: "Open Sans", "Noto Sans", sans-serif; font-size: 13px; font-weight: normal; color: @hde_fg; }
+button { background-image: none; background-color: @hde_light; border: none; border-radius: 2px; padding: 4px 10px; min-height: 0; box-shadow: none; }
+button:hover { background-color: @hde_dark; }
+.day { padding: 4px 8px; }
+.dow { padding: 4px 8px; color: @hde_muted; }
+.today { background-color: @hde_sel; color: @hde_selfg; border-radius: 2px; }
+.dim { color: @hde_dim; }

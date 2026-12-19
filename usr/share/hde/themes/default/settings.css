@@ -1,0 +1,14 @@
+/* settings window, default theme: flat tabs and controls */
+notebook > stack { border: none; }
+notebook > header > tabs > tab { background: transparent; color: @hde_muted; border: none; border-radius: 2px; padding: 6px 14px; margin: 0 4px 0 0; }
+notebook > header > tabs > tab:checked { background: @hde_light; color: @hde_fg; border: none; }
+combobox button, button { background-color: @hde_light; border: none; border-radius: 2px; padding: 5px 12px; }
+button:hover { background-color: @hde_dark; }
+button:active { background-color: alpha(@hde_sel, 0.35); }
+checkbutton check, radiobutton radio { background: @hde_bg; border: 1px solid @hde_dark; border-radius: 2px; min-width: 16px; min-height: 16px; }
+checkbutton check:checked, radiobutton radio:checked { background: #8c8f99; border-color: #8c8f99; color: #ffffff; }
+radiobutton radio { border-radius: 50%; }
+menu { border: 1px solid @hde_dark; border-radius: 2px; padding: 3px; }
+menuitem { border-radius: 2px; padding: 4px 10px; }
+menuitem:hover { background: @hde_light; color: @hde_fg; }
+.status { color: @hde_muted; }

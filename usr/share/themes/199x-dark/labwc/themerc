@@ -1,0 +1,15 @@
+border.width: 2
+window.active.border.color: #3b3b3b
+window.inactive.border.color: #3b3b3b
+window.active.title.bg: Solid
+window.active.title.bg.color: #0a0a5a
+window.inactive.title.bg: Solid
+window.inactive.title.bg.color: #4a4a4a
+window.active.label.text.color: #ffffff
+window.inactive.label.text.color: #a0a0a0
+window.active.shadow.size: 0
+window.inactive.shadow.size: 0
+window.button.width: 22
+window.button.height: 19
+window.button.spacing: 2
+window.button.hover.bg.color: #00000000

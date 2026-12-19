@@ -1,0 +1,486 @@
+#!/usr/bin/env python3
+# hde-settings : tiny settings window. No daemon, no polling: it starts on demand, does its work
+# by calling the other hde-* helpers, and exits when you close it.
+import os, sys, fcntl, subprocess
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, Gdk, GLib
+
+here = os.path.dirname(os.path.realpath(__file__))
+lockf = open(os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "hde-settings.lock"), "w")
+try: fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError: sys.exit(0)                      # already open
+GLib.set_prgname("hde-settings")
+
+def tool(name, *args):
+    r = subprocess.run([os.path.join(here, name), *args], capture_output=True, text=True)
+    return r.returncode, (r.stdout + r.stderr).strip()
+
+def current_theme():
+    st = os.environ.get("HDE_STATE") or os.path.expanduser("~/.local/state/hde")
+    for p in (os.path.join(st, "current-theme"), os.path.join(here, "current-theme")):
+        try: return open(p).read().strip()
+        except FileNotFoundError: pass
+    return "default"
+
+provider = Gtk.CssProvider()
+def load_css():
+    t = current_theme(); css = ""
+    for f in (os.path.join(here, "themes", t, "popup.css"), os.path.join(here, "settings-base.css"), os.path.join(here, "themes", t, "settings.css")):
+        try:
+            with open(f) as fh: css += fh.read() + "\n"
+        except FileNotFoundError: pass
+    provider.load_from_data(css.encode())
+Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+def tune_text():
+    st = Gtk.Settings.get_default(); retro = current_theme().startswith("199x")
+    st.set_property("gtk-xft-antialias", 0 if retro else 1)
+    st.set_property("gtk-xft-hinting", 1); st.set_property("gtk-xft-hintstyle", "hintfull")
+    st.set_property("gtk-xft-rgba", "none")
+load_css(); tune_text()
+
+win = Gtk.Window(title="settings")
+win.set_default_size(720, 540); win.set_border_width(10)
+win.connect("destroy", Gtk.main_quit)
+win.connect("key-press-event", lambda w, e: win.destroy() if e.keyval == Gdk.KEY_Escape else None)
+nb = Gtk.Notebook(); nb.set_tab_pos(Gtk.PositionType.LEFT); win.add(nb)
+
+def page(title):
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8); box.set_border_width(12)
+    nb.append_page(box, Gtk.Label(label=title)); return box
+def heading(box, text):
+    l = Gtk.Label(label=text, xalign=0); l.get_style_context().add_class("section"); box.pack_start(l, False, False, 0)
+def status_label(box):
+    l = Gtk.Label(label="", xalign=0, wrap=True); l.get_style_context().add_class("status"); box.pack_end(l, False, False, 0); return l
+
+# --- appearance
+ap = page("appearance"); heading(ap, "theme")
+themes = sorted(d for d in os.listdir(os.path.join(here, "themes"))
+                if os.path.isdir(os.path.join(here, "themes", d)) and not d.endswith("-dark"))
+cur = current_theme(); base0 = cur[:-5] if cur.endswith("-dark") else cur
+combo = Gtk.ComboBoxText()
+THEME_LABEL = {"default": "hollow classic"}                      # display names; the folder names stay as they are
+THEME_DIR = {v: k for k, v in THEME_LABEL.items()}
+for t in themes: combo.append_text(THEME_LABEL.get(t, t))
+combo.set_active(themes.index(base0) if base0 in themes else 0)
+combo.set_halign(Gtk.Align.START)
+ap.pack_start(combo, False, False, 0)
+dark = Gtk.CheckButton(label="dark mode"); dark.set_active(cur.endswith("-dark"))
+ap.pack_start(dark, False, False, 0)
+anim = Gtk.CheckButton(label="animate theme changes*"); anim.set_active(tool("hde-config", "get", "appearance.animation")[1].strip() != "False")
+warm_fade = [None]    # the fade helper stays warm only while this window is open (it dies with us), so switches start instantly
+def fade_helper(on):
+    if on and warm_fade[0] is None and os.path.exists(os.path.join(here, "hde-fade")):
+        try: warm_fade[0] = subprocess.Popen([os.path.join(here, "hde-fade"), "--warm"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        except OSError: pass
+    elif not on and warm_fade[0] is not None:
+        warm_fade[0].terminate(); warm_fade[0] = None
+def anim_toggled(b):
+    tool("hde-config", "set", "appearance.animation", "true" if b.get_active() else "false", "--no-apply"); fade_helper(b.get_active())
+anim.connect("toggled", anim_toggled)
+ap.pack_start(anim, False, False, 0)
+fine = Gtk.Label(xalign=0, wrap=True); fine.set_markup("<small>* a short fade while the theme changes. it can use a bit more resources.</small>")
+fine.get_style_context().add_class("rowlabel"); ap.pack_start(fine, False, False, 0)
+ap_wp_holder = Gtk.Box(); wrow = Gtk.Box(spacing=8); wl = Gtk.Label(label="wallpaper", xalign=0); wl.get_style_context().add_class("rowlabel")
+wrow.pack_start(wl, False, False, 0); wrow.pack_start(ap_wp_holder, True, True, 0); ap.pack_start(wrow, False, False, 6)
+wpd = Gtk.Button(label="use default wallpaper for theme"); wpd.set_halign(Gtk.Align.START)
+def use_default_wp(_b):
+    keys = ["wallpaper.file"] + [f"wallpaper.output.{k}" for k in list(cfg.dynamic("wallpaper.output"))]
+    for k in keys: commit(k, None, ap_status, remove=True)
+    ap_status.set_text("wallpaper back to the theme's own")
+    wp_sync()
+wpd.connect("clicked", use_default_wp); ap.pack_start(wpd, False, False, 6)
+ap_status = status_label(ap)
+def apply_theme(_w):
+    t = combo.get_active_text()
+    if not t: return
+    t = THEME_DIR.get(t, t)
+    if dark.get_active() and os.path.isdir(os.path.join(here, "themes", t + "-dark")): t += "-dark"
+    if t == current_theme(): return
+    ap_status.set_text(f"switching to {t}...")   # runs in the background so the window never freezes
+    pr = subprocess.Popen([os.path.join(here, "hde-theme"), t], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    def poll():
+        if pr.poll() is None: return True
+        out = pr.stdout.read().strip(); load_css(); tune_text()
+        wp_sync()
+        ap_status.set_text(f"theme set to {t}" if pr.returncode == 0 else out)
+        return False
+    GLib.timeout_add(25, poll)
+combo.connect("changed", apply_theme); dark.connect("toggled", apply_theme)
+
+# --- sounds
+sp = page("sounds")
+chk = Gtk.CheckButton(label="play sounds"); chk.set_active(tool("hde-sound", "status")[1] == "on")
+chk.connect("toggled", lambda b: tool("hde-sound", "unmute" if b.get_active() else "mute"))
+sp.pack_start(chk, False, False, 0)
+heading(sp, "sound pack")
+pack_combo = Gtk.ComboBoxText(); pack_names = []
+def fill_packs():
+    pack_combo.handler_block_by_func(on_pack); pack_combo.remove_all(); pack_names.clear()
+    for line in tool("hde-sound", "packs")[1].splitlines():
+        n, label, cur = (line.split("\t") + ["", "", "0"])[:3]
+        pack_names.append(n); pack_combo.append_text(label or n)
+        if cur == "1": pack_combo.set_active(len(pack_names) - 1)
+    pack_combo.handler_unblock_by_func(on_pack)
+def on_pack(c):
+    i = c.get_active()
+    if i >= 0: tool("hde-sound", "use", pack_names[i])
+pack_combo.connect("changed", on_pack); fill_packs()
+pack_combo.set_halign(Gtk.Align.START)
+sp.pack_start(pack_combo, False, False, 0)
+sp_status = status_label(sp)
+def do_import(folder):
+    def go(_b):
+        d = Gtk.FileChooserDialog(title="import sound pack", parent=win,
+            action=Gtk.FileChooserAction.SELECT_FOLDER if folder else Gtk.FileChooserAction.OPEN)
+        d.add_buttons("cancel", Gtk.ResponseType.CANCEL, "import", Gtk.ResponseType.OK)
+        if not folder:
+            f = Gtk.FileFilter(); f.set_name("zip packs"); f.add_pattern("*.zip"); d.add_filter(f)
+        if d.run() == Gtk.ResponseType.OK:
+            rc, out = tool("hde-sound", "import", d.get_filename()); sp_status.set_text(out); fill_packs()
+            if rc: tool("hde-sound", "test", "error")
+        d.destroy()
+    return go
+row = Gtk.Box(spacing=6)
+for label, folder in (("import folder...", True), ("import zip...", False)):
+    b = Gtk.Button(label=label); b.connect("clicked", do_import(folder)); row.pack_start(b, False, False, 0)
+sp.pack_start(row, False, False, 0)
+heading(sp, "test")
+grid = Gtk.Grid(column_spacing=6, row_spacing=6)
+for i, ev in enumerate(("startup", "logoff", "shutdown", "error", "notify", "minimize", "restore")):
+    b = Gtk.Button(label=ev); b.connect("clicked", lambda _b, e=ev: tool("hde-sound", "test", e))
+    grid.attach(b, i % 4, i // 4, 1, 1)
+sp.pack_start(grid, False, False, 0)
+
+
+# --- null binds: the hde_socd kernel module. All the work is done by hde-socd; this page only calls it.
+SOCD_P = "/sys/module/hde_socd/parameters"
+sc = page("null binds"); heading(sc, "null binds (hde_socd kernel module)")
+sc_info = Gtk.Label(label="", xalign=0, wrap=True); sc_info.get_style_context().add_class("dimlabel")
+sc.pack_start(sc_info, False, False, 0)
+sc_status = status_label(sc); sc_busy = [False]
+def socd_read(k):
+    try:
+        with open(os.path.join(SOCD_P, k)) as fh: return fh.read().strip()
+    except OSError: return None
+def socd_run(*args):
+    rc, out = tool("hde-socd", *args)
+    sc_status.set_text(out or ("ok" if rc == 0 else "failed"))
+    return rc == 0
+sc_on = Gtk.CheckButton(label="null binds on (off = keys pass straight through)")
+sc_wr = Gtk.CheckButton(label="release w while space is held")
+sc_mode = Gtk.ComboBoxText(); sc_mode.append_text("last input wins"); sc_mode.append_text("neutral (both released)")
+sc_mode.set_halign(Gtk.Align.START)
+sc_pairs = Gtk.Entry(); sc_pairs.set_hexpand(True)
+sc_rescue = Gtk.Button(label="rescue: turn off and unload"); sc_rescue.set_halign(Gtk.Align.START)
+def socd_refresh(*_):
+    sc_busy[0] = True
+    on = socd_read("enabled")
+    loaded = on is not None
+    for w in (sc_on, sc_wr, sc_mode, sc_pairs, sc_rescue): w.set_sensitive(loaded)
+    if loaded:
+        sc_on.set_active(on == "1"); sc_wr.set_active(socd_read("wrelease") == "1")
+        sc_mode.set_active(1 if socd_read("mode") == "1" else 0)
+        sc_pairs.set_text(socd_read("pairs") or "")
+        sc_info.set_text("loaded. pairs are keycodes (30:32 = a:d, 17:31 = w:s). names work too when you type them, e.g. a:d,w:s. blank = no pairs.")
+    else:
+        sc_info.set_text("the hde_socd module is not loaded (needs the hollow kernel). load it with: hde-socd load")
+    sc_busy[0] = False
+def on_sc(setting, getter):
+    def go(*_):
+        if sc_busy[0]: return False
+        socd_run(*setting(getter())); socd_refresh(); return False
+    return go
+sc_on.connect("toggled", lambda b: None if sc_busy[0] else (socd_run("on" if b.get_active() else "off"), socd_refresh()))
+sc_wr.connect("toggled", lambda b: None if sc_busy[0] else (socd_run("wrelease", "on" if b.get_active() else "off"), socd_refresh()))
+sc_mode.connect("changed", lambda c: None if sc_busy[0] or c.get_active() < 0 else (socd_run("mode", "neutral" if c.get_active() == 1 else "last"), socd_refresh()))
+def sc_pairs_apply(*_):
+    if sc_busy[0]: return False
+    socd_run("pairs", sc_pairs.get_text().strip().replace(" ", "") or "none"); socd_refresh(); return False
+sc_pairs.connect("activate", sc_pairs_apply); sc_pairs.connect("focus-out-event", sc_pairs_apply)
+sc_rescue.connect("clicked", lambda _b: (socd_run("rescue"), socd_refresh()))
+sc.pack_start(sc_on, False, False, 0); sc.pack_start(sc_wr, False, False, 0)
+heading(sc, "when two opposing keys are held"); sc.pack_start(sc_mode, False, False, 0)
+heading(sc, "opposing key pairs"); sc.pack_start(sc_pairs, False, False, 0)
+heading(sc, "something feels weird"); sc.pack_start(sc_rescue, False, False, 0)
+socd_refresh()
+
+# --- schema-driven pages: every setting in lib/hde_conf.py gets a control here
+sys.path.insert(0, os.path.join(here, "lib"))
+import hde_conf as HC, hde_gen as HG
+cfg = HC.Config()
+_pend = {"id": 0}
+def _run_apply():
+    _pend["id"] = 0
+    subprocess.Popen([os.path.join(here, "hde-config"), "apply"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    return False
+def schedule_apply():
+    if _pend["id"]: GLib.source_remove(_pend["id"])
+    _pend["id"] = GLib.timeout_add(700, _run_apply)
+def commit(key, val, status, remove=False):
+    fresh = HC.Config()   # hde-theme and others change the file behind our back: never save a stale copy over it
+    cfg.user.clear(); cfg.user.update(fresh.user); cfg.theme = fresh.theme; cfg.pack = fresh.pack
+    old = dict(cfg.user)
+    try:
+        cfg.reset(key) if remove else cfg.set(key, val)
+        HG.build(cfg)
+    except (ValueError, KeyError) as ex:
+        cfg.user.clear(); cfg.user.update(old); status.set_text(str(ex)); return False
+    cfg.save(); status.set_text(f"{key} {'reset' if remove else 'saved'}"); schedule_apply(); return True
+
+def new_page(title):
+    outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6); outer.set_border_width(8)
+    sw = Gtk.ScrolledWindow(); sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+    inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6); inner.set_border_width(6)
+    sw.add(inner); outer.pack_start(sw, True, True, 0)
+    st = Gtk.Label(label="", xalign=0, wrap=True); st.get_style_context().add_class("status"); outer.pack_end(st, False, False, 0)
+    nb.append_page(outer, Gtk.Label(label=title)); return inner, st
+
+def make_row(e, status, group_sg):
+    key, t = e["key"], e["type"]; busy = [False]
+    row = Gtk.Box(spacing=10)
+    lab = Gtk.Label(label=e["label"], xalign=0, wrap=True); lab.set_tooltip_text(key); lab.get_style_context().add_class("rowlabel")
+    group_sg.add_widget(lab); row.pack_start(lab, False, False, 0)
+    val = cfg.get(key)
+    def done(v):
+        if not busy[0]: commit(key, v, status); rbtn.set_sensitive(key in cfg.user)
+    if t == "bool":
+        w = Gtk.CheckButton(); w.set_active(bool(val)); w.connect("toggled", lambda b: done(b.get_active()))
+        setter = lambda v: w.set_active(bool(v))
+    elif t in ("int", "float"):
+        lo, hi = e.get("min", -99999), e.get("max", 99999)
+        adj = Gtk.Adjustment(value=float(val), lower=lo, upper=hi, step_increment=1 if t == "int" else 0.1, page_increment=10 if t == "int" else 0.5)
+        w = Gtk.SpinButton(adjustment=adj, digits=0 if t == "int" else 2); w.set_numeric(True)
+        w.connect("value-changed", lambda b: done(b.get_value_as_int() if t == "int" else round(b.get_value(), 3)))
+        setter = lambda v: w.set_value(float(v))
+    elif t == "enum":
+        w = Gtk.ComboBoxText()
+        for o in e["options"]: w.append_text(o)
+        w.set_active(e["options"].index(val) if val in e["options"] else 0)
+        w.connect("changed", lambda c: done(c.get_active_text()) if c.get_active_text() else None)
+        setter = lambda v: w.set_active(e["options"].index(v) if v in e["options"] else 0)
+    elif t == "color":
+        w = Gtk.ColorButton(); rgba = Gdk.RGBA(); rgba.parse(val); w.set_rgba(rgba); w.set_use_alpha(False)
+        def picked(b):
+            c = b.get_rgba(); done("#%02x%02x%02x" % (round(c.red*255), round(c.green*255), round(c.blue*255)))
+        w.connect("color-set", picked)
+        def setter(v):
+            r = Gdk.RGBA(); r.parse(v); w.set_rgba(r)
+    elif t == "text":
+        tv = Gtk.TextView(); tv.set_wrap_mode(Gtk.WrapMode.WORD); tv.get_buffer().set_text(val or "")
+        w = Gtk.ScrolledWindow(); w.set_min_content_height(90); w.set_hexpand(True); w.add(tv)
+        tv.connect("focus-out-event", lambda *_: done(tv.get_buffer().get_text(*tv.get_buffer().get_bounds(), True)) and False)
+        setter = lambda v: tv.get_buffer().set_text(v or "")
+    else:  # str / list
+        w = Gtk.Entry(); w.set_hexpand(True)
+        w.set_text(", ".join(val) if isinstance(val, list) else ("" if val is None else str(val)))
+        if val is None: w.set_placeholder_text("(from theme)")
+        def fin(*_):
+            txt = w.get_text().strip()
+            if t == "list" and not txt and key not in cfg.user: return False
+            if t == "list" and not txt and e["default"] is None:
+                commit(key, None, status, remove=True); rbtn.set_sensitive(False); return False
+            done(txt); return False
+        w.connect("activate", fin); w.connect("focus-out-event", fin)
+        setter = lambda v: w.set_text(", ".join(v) if isinstance(v, list) else ("" if v is None else str(v)))
+    row.pack_start(w, t in ("str", "list", "text"), True, 0)
+    rbtn = Gtk.Button(label="reset"); rbtn.get_style_context().add_class("reset"); rbtn.set_sensitive(key in cfg.user)
+    def do_reset(_b):
+        if commit(key, None, status, remove=True):
+            busy[0] = True; setter(cfg.get(key)); busy[0] = False; rbtn.set_sensitive(False)
+    rbtn.connect("clicked", do_reset); row.pack_end(rbtn, False, False, 0)
+    return row
+
+for pname in HC.PAGES:
+    if pname == "wallpaper": continue   # custom page further down
+    inner, st = new_page(pname); sg = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL); last = None
+    for e in HC.SCHEMA:
+        if e["page"] != pname: continue
+        if e["group"] != last:
+            h = Gtk.Label(label=e["group"], xalign=0); h.get_style_context().add_class("section")
+            inner.pack_start(h, False, False, 6 if last else 0); last = e["group"]
+        inner.pack_start(make_row(e, st, sg), False, False, 0)
+    if pname == "system":
+        h = Gtk.Label(label="displays", xalign=0); h.get_style_context().add_class("section"); inner.pack_start(h, False, False, 6)
+        def launch(*cmd):
+            def go(_b):
+                import shutil
+                if not shutil.which(cmd[0]): st.set_text(f"{cmd[0]} is not installed"); return
+                subprocess.Popen(list(cmd), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                st.set_text(f"opened {cmd[0]}")
+            return go
+        brow = Gtk.Box(spacing=6)
+        for label, cmd in (("display settings...", ("xfce4-display-settings",)), ("drag-and-drop layout (wdisplays)...", ("wdisplays",))):
+            b = Gtk.Button(label=label); b.connect("clicked", launch(*cmd)); brow.pack_start(b, False, False, 0)
+        inner.pack_start(brow, False, False, 0)
+        hl = Gtk.Label(label="resolution, refresh rate, scale, rotation and monitor positions. kanshi re-applies ~/.config/kanshi/config when monitors are plugged in, so edit that file to make a layout permanent.", xalign=0, wrap=True)
+        hl.get_style_context().add_class("dimlabel"); inner.pack_start(hl, False, False, 0)
+
+def dyn_page(prefix, title, hint, ph_key, ph_val):
+    inner, st = new_page(title)
+    hl = Gtk.Label(label=hint, xalign=0, wrap=True); hl.get_style_context().add_class("dimlabel"); inner.pack_start(hl, False, False, 0)
+    lst = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4); inner.pack_start(lst, False, False, 0)
+    def refresh():
+        for c in lst.get_children(): c.destroy()
+        for k, v in cfg.dynamic(prefix).items():
+            r = Gtk.Box(spacing=6); kl = Gtk.Label(label=k, xalign=0); kl.set_size_request(150, -1); r.pack_start(kl, False, False, 0)
+            en = Gtk.Entry(text=str(v)); en.set_hexpand(True); r.pack_start(en, True, True, 0)
+            def save(_w, _e=None, k=k, en=en): commit(f"{prefix}.{k}", en.get_text(), st); return False
+            en.connect("activate", save); en.connect("focus-out-event", save)
+            d = Gtk.Button(label="remove")
+            d.connect("clicked", lambda _b, k=k: (commit(f"{prefix}.{k}", None, st, remove=True), refresh()))
+            r.pack_end(d, False, False, 0); lst.pack_start(r, False, False, 0)
+        lst.show_all()
+    refresh()
+    add = Gtk.Box(spacing=6); ke = Gtk.Entry(placeholder_text=ph_key); ke.set_size_request(150, -1); ve = Gtk.Entry(placeholder_text=ph_val); ve.set_hexpand(True)
+    ab = Gtk.Button(label="add")
+    def do_add(_b):
+        k, v = ke.get_text().strip(), ve.get_text().strip()
+        if k and v and commit(f"{prefix}.{k}", v, st): ke.set_text(""); ve.set_text(""); refresh()
+    ab.connect("clicked", do_add); ve.connect("activate", do_add)
+    add.pack_start(ke, False, False, 0); add.pack_start(ve, True, True, 0); add.pack_end(ab, False, False, 0)
+    inner.pack_start(add, False, False, 8)
+dyn_page("keybinds", "keybinds", "labwc keys, e.g. W-e or A-F4 or C-A-t. actions: Execute:cmd, GoToDesktop:ws2, Close, ToggleMaximize, SnapToEdge:left. join with ;. use 'none' to remove a default.", "key (W-e)", "action (Execute:xfce4-terminal)")
+dyn_page("rules", "window rules", "match a window by app id, e.g. my-app. actions as in keybinds: MoveTo:x=0,y=30;ToggleMaximize", "app id", "actions")
+
+# --- wallpaper: custom page (the generic wallpaper page is skipped above). Saving goes through commit(), which writes
+#     ~/.config/hde/config.toml and runs hde-config apply, and that runs hde-wallpaper.
+WP_FIT = ["fill", "fit", "stretch", "center", "tile"]
+# names for the built-in wallpapers (the file name is never shown), grouped by theme; the open theme's group comes first
+WP_NAMES = {"2009-main.png": "aerollow", "2009-2ndary.png": "aero", "2009-3rdndary.png": "eyero",
+            "default-wp.png": "1000 eyes", "wallpaper.png": "eye above all", "wp1.png": "h0_0llow", "199x.png": "crt"}
+WP_GROUPS = {"2009": ["2009-main.png", "2009-2ndary.png", "2009-3rdndary.png"],
+             "hollow": ["default-wp.png", "wallpaper.png", "wp1.png"], "199x": ["199x.png"]}
+WP_ORDER = ["2009", "hollow", "199x"]
+WP_THEME_GROUP = {"default": "hollow"}
+def wp_label(f): return WP_NAMES.get(f) or os.path.splitext(os.path.basename(f))[0]
+wp_inner, wp_st = new_page("wallpaper")
+wp_body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6); wp_inner.pack_start(wp_body, False, False, 0)
+
+def wp_names():
+    rc, listing = tool("hde-wallpaper", "list")
+    return [l.split("\t")[0] for l in listing.splitlines() if "\t" in l]
+
+def wp_picker(key, first, status, names):
+    """the wallpaper dropdown + browse button; used on the wallpaper page and, as a shortcut, on the appearance page.
+    A change rebuilds both so they always agree."""
+    cur = cfg.user.get(key)
+    ths = Gtk.ListStore(str, str, int, bool)        # text, value, kind (0 item, 1 group title, 2 separator), clickable
+    ths.append([first, "", 0, True])
+    base = current_theme(); base = base[:-5] if base.endswith("-dark") else base
+    mine = WP_THEME_GROUP.get(base, base)           # this theme's own wallpapers come first
+    order = [g for g in WP_ORDER if g == mine] + [g for g in WP_ORDER if g != mine]
+    used = set()
+    for g in order:
+        files = [f for f in WP_GROUPS[g] if f in names]
+        if not files: continue
+        ths.append(["", "", 2, False]); ths.append([g, "", 1, False])
+        for f in files: ths.append([WP_NAMES[f], f, 0, True]); used.add(f)
+    others = [f for f in names if f not in used] + ([cur] if cur and cur not in names and cur not in used else [])
+    if others:
+        ths.append(["", "", 2, False]); ths.append(["your own", "", 1, False])
+        for f in others: ths.append([wp_label(f), f, 0, True])
+    w = Gtk.ComboBox.new_with_model(ths); w.set_hexpand(True)
+    cr = Gtk.CellRendererText(); w.pack_start(cr, True); w.add_attribute(cr, "text", 0); w.add_attribute(cr, "sensitive", 3)
+    w.set_row_separator_func(lambda m, i: m[i][2] == 2)
+    w.set_active(0)
+    if cur:
+        for i, row_ in enumerate(ths):
+            if row_[2] == 0 and row_[1] == cur: w.set_active(i); break
+    def changed(c):
+        i = c.get_active()
+        if i < 0 or ths[i][2] != 0: return
+        ok = commit(key, None, status, remove=True) if not ths[i][1] else commit(key, ths[i][1], status)
+        if ok: GLib.idle_add(wp_sync)
+    w.connect("changed", changed)
+    box = Gtk.Box(spacing=8); box.pack_start(w, True, True, 0)
+    b = Gtk.Button(label="browse...")
+    def browse(_b):
+        d = Gtk.FileChooserDialog(title="pick a wallpaper (image or video)", transient_for=win, action=Gtk.FileChooserAction.OPEN)
+        d.add_buttons("cancel", Gtk.ResponseType.CANCEL, "ok", Gtk.ResponseType.OK)
+        pics = os.path.expanduser("~/Pictures")
+        if os.path.isdir(pics): d.set_current_folder(pics)
+        if d.run() == Gtk.ResponseType.OK and commit(key, d.get_filename(), status): GLib.idle_add(wp_sync)
+        d.destroy()
+    b.connect("clicked", browse); box.pack_end(b, False, False, 0)
+    return box
+
+def ap_wp_build():
+    for c in ap_wp_holder.get_children(): c.destroy()
+    ap_wp_holder.pack_start(wp_picker("wallpaper.file", "(theme default)", ap_status, wp_names()), True, True, 0)
+    ap_wp_holder.show_all()
+def wp_sync():
+    wp_build(); ap_wp_build(); return False
+
+def wp_build(*_):
+    for c in wp_body.get_children(): c.destroy()
+    sg = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
+    def head(text):
+        h = Gtk.Label(label=text, xalign=0); h.get_style_context().add_class("section"); wp_body.pack_start(h, False, False, 6)
+    def note(text):
+        n = Gtk.Label(label=text, xalign=0, wrap=True); n.get_style_context().add_class("dimlabel"); wp_body.pack_start(n, False, False, 0)
+    def row(label):
+        r = Gtk.Box(spacing=8); l = Gtk.Label(label=label, xalign=0); l.get_style_context().add_class("rowlabel")
+        sg.add_widget(l); r.pack_start(l, False, False, 0); wp_body.pack_start(r, False, False, 0); return r
+    names = wp_names()
+    def file_row(label, key, first):
+        r = row(label); r.pack_start(wp_picker(key, first, wp_st, names), True, True, 0)
+    def fit_row(label, key, first):
+        r = row(label); cur = cfg.user.get(key)
+        w = Gtk.ComboBoxText(); w.set_hexpand(True)
+        for i in [first] + WP_FIT: w.append_text(i)
+        w.set_active(WP_FIT.index(cur) + 1 if cur in WP_FIT else 0)
+        def changed(c):
+            t = c.get_active_text()
+            if not t: return
+            if t == first: commit(key, None, wp_st, remove=True)
+            else: commit(key, t, wp_st)
+        w.connect("changed", changed); r.pack_start(w, True, True, 0)
+    head("all monitors")
+    note("by default every monitor shows the same wallpaper, and each theme brings its own.")
+    file_row("wallpaper", "wallpaper.file", "(theme default)")
+    fit_row("fit", "wallpaper.fit", "(default: fill)")
+    fit_row("fit on vertical monitors", "wallpaper.fit_portrait", "(default: fill)")
+    note("fill crops the picture to cover the screen, fit shows all of it with bars, stretch squashes it, center keeps its size, tile repeats it.")
+    rc, outs = tool("hde-wallpaper", "outputs")
+    mons = [l.split() for l in outs.splitlines() if l.strip()]
+    head("per monitor")
+    if not mons: note("no monitors detected. open settings inside the hde session.")
+    for m in mons:
+        n = m[0]; tag = " (vertical)" if "vertical" in m[1:] else ""
+        file_row(n + tag, f"wallpaper.output.{n}", "(same as all monitors)")
+        fit_row("", f"wallpaper.output_fit.{n}", "(same fit as above)")
+    head("your own")
+    note("put pictures or videos (png jpg webp, mp4 webm gif) in ~/Pictures/wallpapers and press refresh, or use browse. video uses cpu and battery: it is muted and pauses when a window covers it.")
+    rb = Gtk.Button(label="refresh list"); rb.connect("clicked", wp_build); wp_body.pack_start(rb, False, False, 0)
+    wp_body.show_all()
+wp_build(); ap_wp_build()
+
+# --- developer options: none of these do anything. each switch pops a message and flips back off.
+dev = page("developer options"); heading(dev, "developer options")
+dl = Gtk.Label(label="for developers only. handle with care.", xalign=0); dl.get_style_context().add_class("dimlabel"); dev.pack_start(dl, False, False, 0)
+DEV_JOKES = [
+    ("enable selinux", "o fuck no that's nsa spyware!!"),
+    ("enable systemd", "don't we all love centralised inits?"),
+    ("enable telemetry", "whatever you say, bill gates"),
+    ("enable the cloud", "the cloud is just someone else's computer."),
+    ("enable ads", "ads are not a feature."),
+    ("enable clippy", "i know fuck all bruh this is your domain"),
+    ("enable bonzibuddy", "???"),
+    ("make opsec malware virus", "FUH naw"),
+    ("enable DUAL_EC_DRBG", "welcome to nsa brother"),
+]
+def dev_switch(label, msg):
+    chk = Gtk.CheckButton(label=label)
+    def tog(b):
+        if not b.get_active(): return
+        d = Gtk.MessageDialog(transient_for=win, modal=True, message_type=Gtk.MessageType.OTHER, text=msg)
+        d.add_button("ok...", Gtk.ResponseType.OK); d.run(); d.destroy()
+        b.set_active(False)
+    chk.connect("toggled", tog); dev.pack_start(chk, False, False, 0)
+for _label, _msg in DEV_JOKES: dev_switch(_label, _msg)
+
+win.show_all()
+fade_helper(anim.get_active())
+Gtk.main()
+fade_helper(False)

@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<openbox_menu>
+  <menu id="root-menu">
+    <item label="Terminal">
+      <action name="Execute"><command>xfce4-terminal</command></action>
+    </item>
+    <item label="Files">
+      <action name="Execute"><command>thunar</command></action>
+    </item>
+    <item label="Web browser">
+      <action name="Execute"><command>firefox</command></action>
+    </item>
+    <item label="Run program...">
+      <action name="Execute"><command>xfce4-appfinder</command></action>
+    </item>
+    <separator/>
+    <menu id="screenshot-menu" label="Screenshot">
+      <item label="Region to clipboard">
+        <action name="Execute"><command>sh -c 'grim -g "$(slurp)" - | wl-copy'</command></action>
+      </item>
+      <item label="Region and annotate">
+        <action name="Execute"><command>sh -c 'grim -g "$(slurp)" - | swappy -f -'</command></action>
+      </item>
+      <item label="Whole screen to Pictures">
+        <action name="Execute"><command>sh -c 'mkdir -p ~/Pictures &amp;&amp; f=~/Pictures/screenshot-$(date +%F-%H%M%S).png &amp;&amp; grim "$f" &amp;&amp; notify-send Screenshot "$f"'</command></action>
+      </item>
+    </menu>
+    <menu id="settings-menu" label="Settings">
+      <item label="Desktop settings">
+        <action name="Execute"><command>/usr/share/hde/hde-settings</command></action>
+      </item>
+      <item label="Displays">
+        <action name="Execute"><command>wdisplays</command></action>
+      </item>
+      <item label="Sound">
+        <action name="Execute"><command>pavucontrol</command></action>
+      </item>
+      <separator/>
+      <menu id="theme-menu" label="Theme">
+        <item label="199x"><action name="Execute"><command>/usr/share/hde/hde-theme 199x</command></action></item>
+        <item label="199x dark"><action name="Execute"><command>/usr/share/hde/hde-theme 199x-dark</command></action></item>
+        <item label="2009"><action name="Execute"><command>/usr/share/hde/hde-theme 2009</command></action></item>
+        <item label="2009 dark"><action name="Execute"><command>/usr/share/hde/hde-theme 2009-dark</command></action></item>
+      </menu>
+    </menu>
+    <menu id="workspace-menu" label="Workspaces">
+      <item label="Workspace 1"><action name="GoToDesktop" to="ws1"/></item>
+      <item label="Workspace 2"><action name="GoToDesktop" to="ws2"/></item>
+      <item label="Workspace 3"><action name="GoToDesktop" to="ws3"/></item>
+      <item label="Workspace 4"><action name="GoToDesktop" to="ws4"/></item>
+      <item label="Workspace 5"><action name="GoToDesktop" to="ws5"/></item>
+      <item label="Workspace 6"><action name="GoToDesktop" to="ws6"/></item>
+      <item label="Workspace 7"><action name="GoToDesktop" to="ws7"/></item>
+      <item label="Workspace 8"><action name="GoToDesktop" to="ws8"/></item>
+    </menu>
+    <item label="About hollow">
+      <action name="Execute"><command>/usr/share/hde/hde-welcome</command></action>
+    </item>
+    <item label="Task manager">
+      <action name="Execute"><command>xfce4-taskmanager</command></action>
+    </item>
+    <separator/>
+    <menu id="session-menu" label="Session">
+      <item label="Suspend"><action name="Execute"><command>/usr/share/hde/hde-session suspend</command></action></item>
+      <item label="Restart"><action name="Execute"><command>/usr/share/hde/hde-session restart</command></action></item>
+      <item label="Shut down"><action name="Execute"><command>/usr/share/hde/hde-session shutdown</command></action></item>
+    </menu>
+    <item label="Exit">
+      <action name="Exit"/>
+    </item>
+  </menu>
+</openbox_menu>

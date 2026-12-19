@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<interface>
+  <object class="GtkMenu" id="menu">
+    <child><object class="GtkMenuItem" id="ws1"><property name="label">workspace 1</property></object></child>
+    <child><object class="GtkMenuItem" id="ws2"><property name="label">workspace 2</property></object></child>
+    <child><object class="GtkMenuItem" id="ws3"><property name="label">workspace 3</property></object></child>
+    <child><object class="GtkMenuItem" id="ws4"><property name="label">workspace 4</property></object></child>
+    <child><object class="GtkMenuItem" id="ws5"><property name="label">workspace 5</property></object></child>
+    <child><object class="GtkMenuItem" id="ws6"><property name="label">workspace 6</property></object></child>
+    <child><object class="GtkMenuItem" id="ws7"><property name="label">workspace 7</property></object></child>
+    <child><object class="GtkMenuItem" id="ws8"><property name="label">workspace 8</property></object></child>
+  </object>
+</interface>

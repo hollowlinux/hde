@@ -1,0 +1,43 @@
+#!/bin/sh
+# runs inside the labwc session: writes rc.xml + bar config from your hde settings, starts the bar, then the small daemons.
+here="$(dirname "$(readlink -f "$0")")"
+export PATH="/usr/local/bin:$PATH"
+[ -n "$LABWC_PID" ] && export HDE_LABWC_PID="$LABWC_PID"
+mkdir -p "$HOME/.config/labwc" "$HOME/.config/hde" "$HOME/.local/state/hde"
+[ -f "$HOME/.config/labwc/menu.xml" ] || { [ -f "$here/menu.xml" ] && cp "$here/menu.xml" "$HOME/.config/labwc/menu.xml"; }
+"$here/hde-config" apply
+# sound: void has no user service manager, so the session starts the pipewire stack itself (once)
+if command -v pipewire >/dev/null; then
+    rd="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"; export XDG_RUNTIME_DIR="$rd"
+    # a pipewire that is running but has no socket in the runtime dir (started before the dir was replaced) is unreachable: restart the stack
+    if pgrep -x pipewire >/dev/null && [ ! -S "$rd/pipewire-0" ]; then
+        pkill -x pipewire-pulse; pkill -x wireplumber; pkill -x pipewire; sleep 1
+    fi
+    pgrep -x pipewire >/dev/null || pipewire >/dev/null 2>&1 &
+    pgrep -x wireplumber >/dev/null || { sleep 0.5; wireplumber >/dev/null 2>&1 & }
+    command -v pipewire-pulse >/dev/null && { pgrep -x pipewire-pulse >/dev/null || pipewire-pulse >/dev/null 2>&1 & }
+fi
+# notifications: normal -> notify sound, critical -> error sound (theme pack). a mako config of your own wins.
+if ! pgrep -x mako >/dev/null; then
+    if [ -f "$HOME/.config/mako/config" ]; then mako >/dev/null 2>&1 &
+    else
+        mc="${XDG_RUNTIME_DIR:-/tmp}/hde-mako.conf"
+        printf 'on-notify=exec %s play notify\n\n[urgency=critical]\non-notify=exec %s play error\n' "$here/hde-sound" "$here/hde-sound" > "$mc"
+        mako -c "$mc" >/dev/null 2>&1 &
+    fi
+fi
+# startup sound: once per session, when the desktop is up (pipewire is started above, so wait for its socket)
+( i=0; while [ $i -lt 40 ] && [ ! -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pipewire-0" ]; do sleep 0.25; i=$((i+1)); done
+  sleep 1.5; "$here/hde-sound" play startup ) >/dev/null 2>&1 &
+# everyday helpers (each only if installed): permission prompts, network + bluetooth tray icons, user folders
+for pk in /usr/libexec/polkit-gnome-authentication-agent-1 /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1; do
+    [ -x "$pk" ] && { pgrep -f "[p]olkit-gnome-authentication" >/dev/null || "$pk" >/dev/null 2>&1 & break; }
+done
+command -v nm-applet >/dev/null && { pgrep -x nm-applet >/dev/null || nm-applet --indicator >/dev/null 2>&1 & }
+command -v blueman-applet >/dev/null && { pgrep -f "[b]lueman-applet" >/dev/null || blueman-applet >/dev/null 2>&1 & }
+command -v xdg-user-dirs-update >/dev/null && xdg-user-dirs-update >/dev/null 2>&1
+pgrep -x kanshi >/dev/null || kanshi >/dev/null 2>&1 &
+"$(dirname "$(readlink -f "$0")")/hde-wallpaper" >/dev/null 2>&1 &
+# first login on an installed hollow: the welcome window, once (also in the desktop menu as "about hollow")
+case "$here" in /usr/*) [ -f "$HOME/.local/state/hde/welcomed" ] || { touch "$HOME/.local/state/hde/welcomed"; (sleep 3; "$here/hde-welcome") >/dev/null 2>&1 & } ;; esac
+exit 0

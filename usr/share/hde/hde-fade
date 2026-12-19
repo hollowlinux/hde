@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+# hde-fade : short crossfade over a theme change.
+#   hde-fade            one-shot: screenshot now, print "ready", fade out on SIGUSR1, exit
+#   hde-fade --warm     stays idle (started by hde-settings, dies with it): SIGUSR2 = screenshot + show the overlay
+#                       (creates $XDG_RUNTIME_DIR/hde-fade.ready when it is up), SIGUSR1 = fade out and go idle again
+# The overlay is a click-through layer showing the OLD screen; it fades away once the new theme is drawn.
+# A watchdog removes it after 4 s, so a crash can never leave the screen covered.
+import os, sys, time, signal, subprocess
+import gi
+gi.require_version("Gtk", "3.0"); gi.require_version("Gdk", "3.0"); gi.require_version("GtkLayerShell", "0.1")
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gtk, Gdk, GdkPixbuf, GLib, GtkLayerShell
+import cairo
+
+SETTLE_MS = 50      # wait for labwc/waybar to draw the new look before fading
+FADE_MS = 130
+WARM = "--warm" in sys.argv
+RT = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+PIDF, READY = f"{RT}/hde-fade.pid", f"{RT}/hde-fade.ready"
+
+if WARM:
+    try:
+        import ctypes; ctypes.CDLL("libc.so.6").prctl(1, int(signal.SIGTERM))   # die with the parent (hde-settings)
+    except Exception: pass
+    open(PIDF, "w").write(str(os.getpid()))
+
+S = dict(pb=None, wins=[], alpha=1.0, drawn=0, gen=0, ox=0, oy=0)
+
+def make(mon, g):
+    w = Gtk.Window()
+    w.set_app_paintable(True)
+    vis = w.get_screen().get_rgba_visual()
+    if vis: w.set_visual(vis)
+    GtkLayerShell.init_for_window(w)
+    GtkLayerShell.set_layer(w, GtkLayerShell.Layer.OVERLAY)
+    GtkLayerShell.set_monitor(w, mon)
+    for edge in (GtkLayerShell.Edge.TOP, GtkLayerShell.Edge.BOTTOM, GtkLayerShell.Edge.LEFT, GtkLayerShell.Edge.RIGHT):
+        GtkLayerShell.set_anchor(w, edge, True)
+    GtkLayerShell.set_exclusive_zone(w, -1)
+    GtkLayerShell.set_keyboard_mode(w, GtkLayerShell.KeyboardMode.NONE)
+    GtkLayerShell.set_namespace(w, "hde-fade")
+    da = Gtk.DrawingArea(); w.add(da)
+    def draw(_w, cr):
+        cr.set_operator(cairo.OPERATOR_SOURCE)
+        Gdk.cairo_set_source_pixbuf(cr, S["pb"], -(g.x - S["ox"]), -(g.y - S["oy"]))
+        cr.paint_with_alpha(S["alpha"])
+        S["drawn"] += 1
+        return True
+    da.connect("draw", draw)
+    w.show_all()
+    w.input_shape_combine_region(cairo.Region())    # clicks pass straight through
+    return w, da
+
+def hide():
+    for w, _ in S["wins"]: w.destroy()
+    S["wins"] = []; S["pb"] = None
+    try: os.unlink(READY)
+    except OSError: pass
+    if not WARM: Gtk.main_quit()
+
+def show():
+    if S["wins"]: hide()
+    S["gen"] += 1; gen = S["gen"]; S["alpha"] = 1.0; S["drawn"] = 0
+    try:
+        ppm = subprocess.run(["grim", "-s", "1", "-t", "ppm", "-"], capture_output=True, timeout=2).stdout
+        ld = GdkPixbuf.PixbufLoader.new_with_type("pnm"); ld.write(ppm); ld.close(); S["pb"] = ld.get_pixbuf()
+        if S["pb"] is None: raise ValueError
+    except Exception:
+        if not WARM: Gtk.main_quit()
+        return
+    disp = Gdk.Display.get_default()
+    mons = [disp.get_monitor(i) for i in range(disp.get_n_monitors())]
+    geos = [m.get_geometry() for m in mons]
+    S["ox"] = min(g.x for g in geos); S["oy"] = min(g.y for g in geos)
+    S["wins"] = [make(m, g) for m, g in zip(mons, geos)]
+    def announce():
+        if gen != S["gen"]: return False
+        if S["drawn"] >= len(S["wins"]):
+            if WARM: open(READY, "w").close()
+            else: sys.stdout.write("ready\n"); sys.stdout.flush()
+            return False
+        return True
+    GLib.timeout_add(8, announce)
+    GLib.timeout_add_seconds(4, lambda: (hide() if gen == S["gen"] and S["wins"] else None, False)[1])   # watchdog
+
+def fade():
+    gen = S["gen"]; t0 = time.monotonic()
+    def step():
+        if gen != S["gen"] or not S["wins"]: return False
+        p = min(1.0, (time.monotonic() - t0) * 1000 / FADE_MS)
+        S["alpha"] = 1.0 - p * p * (3 - 2 * p)
+        for _w, da in S["wins"]: da.queue_draw()
+        if p >= 1.0: hide(); return False
+        return True
+    GLib.timeout_add(16, step)
+    return False
+
+def on_fade():
+    if S["wins"]: GLib.timeout_add(SETTLE_MS, fade)
+    return True
+
+def cleanup():
+    for f in (PIDF, READY):
+        try: os.unlink(f)
+        except OSError: pass
+    Gtk.main_quit(); return False
+
+GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, on_fade)
+GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, cleanup)
+if WARM:
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR2, lambda: (show(), True)[1])
+else:
+    show()
+Gtk.main()
+for f in (PIDF, READY):
+    try: os.unlink(f)
+    except OSError: pass

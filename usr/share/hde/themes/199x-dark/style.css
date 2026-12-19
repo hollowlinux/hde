@@ -1,0 +1,21 @@
+* { font-family: Sans; font-size: 11px; font-weight: bold; border-radius: 0; min-height: 0; }
+window#waybar { background: #3b3b3b; color: #e8e8e8; border-top: 2px solid #636363; }
+#custom-start, #taskbar button, #clock { background: #3b3b3b; color: #e8e8e8; padding: 2px 8px; margin: 2px 2px; border-style: solid; border-width: 0 2px; border-color: #141414 #141414 #141414 #636363; border-left-color: #636363; border-right-color: #141414; }
+#taskbar button.active { border-left-color: #141414; border-right-color: #636363; background-color: #4a4a4a; }
+#clock { border-left-color: #262626; border-right-color: #636363; font-weight: normal; }
+#custom-start { background-image: url("hollow-trim.png"); background-repeat: no-repeat; background-position: center; background-size: auto 44px; min-width: 50px; }
+window#waybar.top { border-top: none; border-bottom: 2px solid #141414; }
+#workspaces button, #cpu, #memory, #tray, #clock, #custom-user { background: #3b3b3b; color: #e8e8e8; padding: 2px 8px; margin: 2px 2px; border-style: solid; border-width: 0 2px; border-left-color: #636363; border-right-color: #141414; }
+#workspaces button.active { border-left-color: #141414; border-right-color: #636363; background-color: #4a4a4a; }
+
+menu { background: #3b3b3b; color: #e8e8e8; border: 2px solid; border-color: #636363 #141414 #141414 #636363; padding: 2px; }
+menuitem { padding: 6px 28px 6px 12px; background: #3b3b3b; color: #e8e8e8; }
+menuitem:hover { background: #000080; color: #ffffff; }
+
+/* workspace dropdown: current-name button + arrow, joined */
+#workspaces { margin: 0; }
+#workspaces button { margin-right: 0; min-width: 40px; }
+#custom-wsmenu { background: #3b3b3b; color: #e8e8e8; padding: 2px 6px; margin: 2px 2px 2px 0; border-style: solid; border-width: 0 2px; border-left-color: #636363; border-right-color: #141414; }
+#custom-wsmenu:hover { background: #4a4a4a; }
+
+#custom-date { background: #3b3b3b; color: #e8e8e8; padding: 2px 8px; margin: 2px 2px; border-style: solid; border-width: 0 2px; border-left-color: #262626; border-right-color: #636363; font-weight: normal; }

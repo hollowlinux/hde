@@ -1,0 +1,106 @@
+[
+  {
+    "name": "top",
+    "layer": "top",
+    "position": "top",
+    "height": 28,
+    "modules-left": [
+      "ext/workspaces",
+      "custom/wsmenu"
+    ],
+    "modules-center": [],
+    "modules-right": [
+      "tray",
+      "cpu",
+      "memory",
+      "custom/date",
+      "clock#time",
+      "custom/user"
+    ],
+    "ext/workspaces": {
+      "format": "{name}",
+      "active-only": true,
+      "on-click": "activate"
+    },
+    "cpu": {
+      "format": "cpu {usage}%",
+      "interval": 2,
+      "tooltip": false
+    },
+    "memory": {
+      "format": "mem {percentage}%",
+      "interval": 5,
+      "tooltip": false
+    },
+    "tray": {
+      "icon-size": 16,
+      "spacing": 6
+    },
+    "custom/user": {
+      "exec": "whoami",
+      "interval": "once",
+      "format": "{}",
+      "tooltip": false,
+      "menu": "on-click",
+      "menu-file": "/usr/share/hde/user-menu.xml",
+      "menu-actions": {
+        "lock": "/usr/share/hde/hde-session lock",
+        "logout": "/usr/share/hde/hde-session logout",
+        "restart": "/usr/share/hde/hde-session restart",
+        "shutdown": "/usr/share/hde/hde-session shutdown",
+        "suspend": "/usr/share/hde/hde-session suspend"
+      }
+    },
+    "clock#time": {
+      "format": "{:%H:%M:%S}",
+      "interval": 1,
+      "tooltip": false,
+      "on-click": "/usr/share/hde/hde-popup clock"
+    },
+    "custom/wsmenu": {
+      "format": "▾",
+      "tooltip": false,
+      "menu": "on-click",
+      "menu-file": "/usr/share/hde/ws-menu.xml",
+      "menu-actions": {
+        "ws1": "/usr/share/hde/hde-ws 1",
+        "ws2": "/usr/share/hde/hde-ws 2",
+        "ws3": "/usr/share/hde/hde-ws 3",
+        "ws4": "/usr/share/hde/hde-ws 4",
+        "ws5": "/usr/share/hde/hde-ws 5",
+        "ws6": "/usr/share/hde/hde-ws 6",
+        "ws7": "/usr/share/hde/hde-ws 7",
+        "ws8": "/usr/share/hde/hde-ws 8"
+      }
+    },
+    "custom/date": {
+      "exec": "date '+%a %d %b' | tr 'A-Z' 'a-z'",
+      "interval": 60,
+      "format": "{}",
+      "tooltip": false,
+      "on-click": "/usr/share/hde/hde-popup calendar"
+    }
+  },
+  {
+    "name": "bottom",
+    "layer": "top",
+    "position": "bottom",
+    "height": 40,
+    "modules-left": [
+      "custom/start",
+      "wlr/taskbar"
+    ],
+    "custom/start": {
+      "format": " ",
+      "tooltip": false,
+      "on-click": "/usr/share/hde/hde-start"
+    },
+    "wlr/taskbar": {
+      "format": "{icon}",
+      "icon-size": 26,
+      "on-click": "minimize-raise",
+      "on-click-middle": "close",
+      "tooltip": false
+    }
+  }
+]

@@ -1,0 +1,13 @@
+@define-color hde_bg #3b3b3b;
+@define-color hde_fg #e8e8e8;
+@define-color hde_light #636363;
+@define-color hde_dark #141414;
+@define-color hde_sel #000080;
+@define-color hde_selfg #ffffff;
+window { background: #3b3b3b; }
+label, button { font-family: Sans; font-size: 11px; font-weight: bold; color: #e8e8e8; border-radius: 0; }
+button { background: #3b3b3b; border: 2px solid; border-color: #636363 #141414 #141414 #636363; padding: 0 6px; min-height: 0; }
+.day { padding: 3px 6px; font-weight: normal; }
+.dow { padding: 3px 6px; color: #9a9a9a; }
+.today { background: #000080; color: #ffffff; font-weight: bold; }
+.dim { color: #7a7a7a; }

@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""hde-config: get/set/reset/list settings, preview and apply them.
+  hde-config list [prefix]     show settings (value, where it comes from)
+  hde-config get <key>
+  hde-config set <key> <value> [--no-apply]
+  hde-config reset <key>
+  hde-config diff              what rc.xml would change
+  hde-config apply             regenerate labwc + waybar config and reload live
+  hde-config schema            schema as json (for the settings app)
+  keybinds:   hde-config set keybinds.W-e "Execute:xfce4-terminal"
+  window rule: hde-config set rules.my-app "MoveTo:x=0,y=30"
+"""
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
+import hde_conf as C, hde_gen as G
+import subprocess, signal, select
+HERE = os.path.dirname(os.path.realpath(__file__))
+
+def _fade_start(cfg):
+    """crossfade overlay for theme changes (setting appearance.animation, on by default). Never blocks the switch.
+    Uses the warm helper that hde-settings keeps while it is open (fast); otherwise starts a one-shot one."""
+    if os.environ.get("HDE_NO_ANIM") or cfg.get("appearance.animation") is False: return None
+    exe = os.path.join(HERE, "hde-fade")
+    if not os.path.exists(exe): return None
+    rt = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    import time, types
+    try:
+        pid = int(open(f"{rt}/hde-fade.pid").read()); os.kill(pid, 0)
+        try: os.unlink(f"{rt}/hde-fade.ready")
+        except OSError: pass
+        os.kill(pid, signal.SIGUSR2)
+        end = time.monotonic() + 0.6
+        while time.monotonic() < end:
+            if os.path.exists(f"{rt}/hde-fade.ready"): return types.SimpleNamespace(pid=pid)
+            time.sleep(0.004)
+        os.kill(pid, signal.SIGUSR1)   # never showed up in time: let it go away again
+        return None
+    except (OSError, ValueError): pass
+    env = dict(os.environ, WAYLAND_DISPLAY=G.WL_DISPLAY, GDK_BACKEND="wayland", XDG_RUNTIME_DIR=rt)
+    try:
+        p = subprocess.Popen([exe], env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, text=True, start_new_session=True)
+        if select.select([p.stdout], [], [], 1.0)[0] and p.stdout.readline().strip() == "ready": return p
+        p.kill()
+    except OSError: pass
+    return None
+
+def _fade_end(p):
+    try: os.kill(p.pid, signal.SIGUSR1)
+    except ProcessLookupError: pass
+
+def main(a):
+    if not a or a[0] in ("-h", "--help", "help"):
+        print(__doc__); return 0
+    cmd, rest = a[0], [x for x in a[1:] if x != "--no-apply"]
+    if cmd in ("set", "reset", "apply"):
+        import fcntl   # one change at a time: the last click wins and what is generated always matches what is saved
+        lk = open(os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "hde-config.lock"), "w")
+        fcntl.flock(lk, fcntl.LOCK_EX)
+    cfg = C.Config()
+    prev_theme = cfg.theme if cmd == "set" and rest and rest[0] == "theme.name" else None
+    for e in cfg.errors: print("warning:", e, file=sys.stderr)
+    if cmd == "schema": print(C.schema_json()); return 0
+    if cmd == "list":
+        pre = rest[0] if rest else ""
+        for e in C.SCHEMA:
+            if e["key"].startswith(pre):
+                v = cfg.get(e["key"]); v = "(from theme)" if v is None else v
+                print(f'{e["key"]:34} {str(v)[:40]:40} [{cfg.source(e["key"])}]')
+        for pfx in ("keybinds", "rules"):
+            for k, v in cfg.dynamic(pfx).items(): print(f"{pfx}.{k:28} {v}  [user]")
+        return 0
+    if cmd == "get":
+        k = rest[0]
+        print(cfg.user.get(k) if k not in C.BY_KEY else cfg.get(k)); return 0
+    if cmd in ("set", "reset"):
+        try:
+            cfg.set(rest[0], rest[1]) if cmd == "set" else cfg.reset(rest[0])
+            G.build(cfg)  # validate before saving
+        except (ValueError, KeyError, IndexError) as ex:
+            print("error:", ex, file=sys.stderr); return 1
+        cfg.save()
+        if "--no-apply" in a: return 0
+        cmd = "apply"
+    if cmd == "diff":
+        print(G.diff_rc(cfg) or "no change"); return 0
+    if cmd == "apply":
+        try: built = G.build(cfg)
+        except ValueError as ex: print("error:", ex, file=sys.stderr); return 1
+        fade = _fade_start(cfg) if prev_theme is not None and cfg.theme != prev_theme else None
+        try:
+            G.write_all(cfg, built)
+            for m in G.reload(): print(m)
+        finally:
+            if fade: _fade_end(fade)
+        return 0
+    print("unknown command", cmd, file=sys.stderr); return 2
+
+sys.exit(main(sys.argv[1:]))

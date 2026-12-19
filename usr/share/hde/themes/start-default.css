@@ -1,0 +1,30 @@
+/* hde-start, default skin (hollow classic): one flat column. colours from popup.css (@hde_*) and start-colors.css (@w7_*) */
+window { background: transparent; }
+.w7 { background: @hde_bg; border: 1px solid alpha(@hde_fg, 0.10); border-radius: 2px; padding: 6px; }
+.w7-left { background: transparent; padding: 4px; min-width: 270px; }
+.w7-right { background-image: none; background-color: @w7_right_a; border-radius: 2px; padding: 8px; min-width: 180px; }
+.mi { background-image: none; background-color: transparent; border: none; border-radius: 2px; box-shadow: none; padding: 5px 10px; min-height: 0; }
+.item label { color: @w7_left_fg; font-family: "Open Sans", "Noto Sans", sans-serif; font-size: 13px; font-weight: normal; }
+.item:hover, .item:focus { background-image: none; background-color: @hde_light; }
+.ritem label { color: @w7_right_fg; font-family: "Open Sans", "Noto Sans", sans-serif; font-size: 13px; font-weight: normal; }
+.ritem:hover { background-image: none; background-color: alpha(@hde_fg, 0.08); }
+.sep { background-color: alpha(@hde_fg, 0.10); min-height: 1px; margin: 4px 6px; }
+.tile { background-image: none; background-color: @hde_sel; border: none; border-radius: 2px; padding: 6px; margin: 2px 4px 10px 4px; }
+.search { margin: 6px 4px 6px 4px; border: none; border-radius: 2px; min-height: 26px; background-color: @hde_light; color: @hde_fg; }
+.nomatch { color: @w7_left_fg; font-family: "Open Sans", "Noto Sans", sans-serif; font-size: 13px; padding: 4px 10px; }
+.shut, .shut-arrow { background-image: none; background-color: @hde_light; border: none; box-shadow: none; padding: 5px 14px; min-height: 0; }
+.shut { border-radius: 2px 0 0 2px; }
+.shut-arrow { border-radius: 0 2px 2px 0; padding: 5px 8px; margin-left: 1px; }
+.shut label, .shut-arrow label { color: @hde_fg; font-family: "Open Sans", "Noto Sans", sans-serif; font-size: 13px; font-weight: normal; }
+.shut:hover, .shut-arrow:hover { background-color: @hde_dark; }
+.subpanel { background: @hde_bg; border: 1px solid alpha(@hde_fg, 0.10); border-radius: 2px; padding: 4px; }
+.arrow { color: @w7_left_fg; }
+.item image { color: @w7_left_fg; }
+.ritem image { color: @w7_right_fg; }
+.hc { background: @hde_bg; border: 1px solid alpha(@hde_fg, 0.10); border-radius: 2px; padding: 8px; }
+.hc-col { background: transparent; }
+.hc-head { padding: 4px 6px 6px 6px; }
+.hc-who { color: @w7_left_fg; font-family: "Open Sans", "Noto Sans", sans-serif; font-size: 14px; font-weight: normal; }
+.hc .search { margin: 2px 4px 8px 4px; }
+.hc-foot { margin: 0 4px; }
+.hc-power { margin: 0; }

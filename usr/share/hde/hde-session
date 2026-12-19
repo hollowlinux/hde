@@ -1,0 +1,24 @@
+#!/bin/bash
+# hde-session lock|logout|restart|shutdown|suspend
+# HDE_DRY_RUN=1 only shows a notification (used by the test bar so it never touches the host).
+act="$1"
+snd="$(dirname "$(readlink -f "$0")")/hde-sound"
+# sounds follow the desktop theme (hde-sound resolves the pack); logoff/shutdown/restart finish playing before the action runs
+case "$act" in logout) ev=logoff ;; shutdown|restart) ev=shutdown ;; *) ev= ;; esac
+if [ -n "$HDE_DRY_RUN" ]; then
+  [ -n "$ev" ] && "$snd" play "$ev"
+  notify-send "hde (test)" "would run: $act"; exit 0
+fi
+[ -n "$ev" ] && "$snd" play-wait "$ev"
+case "$act" in
+  lock)
+    for l in swaylock gtklock waylock; do
+      command -v "$l" >/dev/null && exec "$l"
+    done
+    "$snd" play error; notify-send "hde" "no screen locker installed (try swaylock)"; exit 1 ;;
+  logout)   exec labwc --exit ;;
+  restart)  exec loginctl reboot ;;
+  shutdown) exec loginctl poweroff ;;
+  suspend)  exec loginctl suspend ;;
+  *) echo "usage: hde-session lock|logout|restart|shutdown|suspend" >&2; exit 1 ;;
+esac

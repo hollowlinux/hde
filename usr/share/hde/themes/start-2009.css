@@ -1,0 +1,24 @@
+/* hde-start, 2009 family. colours come from popup.css (@hde_*) and start-colors.css (@w7_*) */
+window { background: transparent; }
+.w7 { background: @hde_bg; border: 1px solid @hde_dark; border-radius: 6px; }
+.w7-left { background: @w7_left; border-radius: 5px 0 0 5px; padding: 6px 4px 6px 4px; min-width: 290px; }
+.w7-right { background-image: linear-gradient(to bottom, @w7_right_a, @w7_right_b); border-radius: 0 5px 5px 0; padding: 6px 6px 6px 6px; min-width: 190px; }
+.mi { background-image: none; background-color: transparent; border: 1px solid transparent; border-radius: 3px; box-shadow: none; padding: 2px 8px; min-height: 0; }
+.item label { color: @w7_left_fg; font-family: Sans; font-size: 13px; font-weight: normal; }
+.item:hover, .item:focus { background-image: linear-gradient(to bottom, alpha(@hde_sel, 0.22), alpha(@hde_sel, 0.40)); border-color: alpha(@hde_sel, 0.6); }
+.ritem label { color: @w7_right_fg; font-family: Sans; font-size: 13px; font-weight: normal; }
+.ritem:hover { background-image: none; background-color: alpha(#ffffff, 0.16); border-color: alpha(#ffffff, 0.32); }
+.sep { background-color: alpha(@hde_dark, 0.7); min-height: 1px; margin: 4px 6px; }
+.tile { background-image: linear-gradient(to bottom, #7fb0e8, #2a5ca8); border: 1px solid alpha(#ffffff, 0.7); border-radius: 4px; padding: 4px; margin: 2px 4px 10px 4px; }
+.search { margin: 6px 4px 2px 4px; border-radius: 3px; min-height: 22px; }
+.nomatch { color: @w7_left_fg; font-family: Sans; font-size: 13px; padding: 4px 10px; }
+.shut, .shut-arrow { background-image: linear-gradient(to bottom, alpha(#ffffff, 0.22), alpha(#ffffff, 0.06) 50%, alpha(#000000, 0.18) 51%, alpha(#000000, 0.08)); background-color: alpha(#000000, 0.25); border: 1px solid alpha(#ffffff, 0.35); box-shadow: none; padding: 3px 12px; min-height: 0; }
+.shut { border-radius: 3px 0 0 3px; }
+.shut-arrow { border-radius: 0 3px 3px 0; padding: 3px 7px; }
+.shut label, .shut-arrow label { color: #ffffff; font-family: Sans; font-size: 12px; font-weight: normal; }
+.shut:hover, .shut-arrow:hover { background-color: alpha(#ffffff, 0.2); }
+.subpanel { background: @hde_bg; border: 1px solid @hde_dark; border-radius: 4px; padding: 3px; }
+.arrow { color: @w7_left_fg; }
+.item image { color: @w7_left_fg; }
+.ritem image { color: @w7_right_fg; }
+.w7-left { min-width: 270px; }

@@ -1,0 +1,105 @@
+#!/bin/bash
+# hde-socd : control the hde_socd kernel module (SOCD cleaning + w-release, port of nulls.c).
+#   hde-socd build                      compile tools/socd/hde_socd.ko against the kernel headers
+#   hde-socd load [setting=value ...]   insmod (root; asks via sudo)
+#   hde-socd unload                     rmmod
+#   hde-socd status
+#   hde-socd on | off                   master switch (off = pass-through, instant)
+#   hde-socd wrelease on|off|toggle     release W while SPACE is held
+#   hde-socd mode last|neutral          opposing keys: last input wins / both released
+#   hde-socd pairs a:d,w:s              opposing key pairs (names or keycodes; "none" = no pairs)
+#   hde-socd set <wr_key|wr_mod|toggle_key|...> <value>
+#   hde-socd rescue                     off + unload, for when a keyboard acts weird
+# keys are names (a, space, f9, KEY_LEFTSHIFT) or numeric keycodes; "KEY_1" for the digit key.
+dir="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+src="$dir/tools/socd"; ko="$src/hde_socd.ko"; P=/sys/module/hde_socd/parameters
+hdr=/usr/include/linux/input-event-codes.h
+die() { echo "hde-socd: $*" >&2; exit 1; }
+need_root() { [ "$EUID" -eq 0 ] || exec sudo "$0" "$@"; }
+loaded() { [ -d "$P" ]; }
+
+code() {   # name or number -> keycode
+  local n="${1^^}" v; [[ $n =~ ^[0-9]+$ ]] && { echo "$n"; return; }
+  n="${n#KEY_}"
+  v=$(sed -n "s/^#define[[:space:]]\+KEY_${n}[[:space:]]\+\([0-9]\+\).*/\1/p" "$hdr" 2>/dev/null | head -n1)
+  [ -n "$v" ] || { echo "hde-socd: unknown key: $1" >&2; return 1; }; echo "$v"
+}
+name() { local n; n=$(sed -n "s/^#define[[:space:]]\+KEY_\([A-Z0-9_]\+\)[[:space:]]\+$1\([[:space:]].*\)\?\$/\1/p" "$hdr" 2>/dev/null | head -n1); echo "${n:-?}"; }
+normval() {  # setting value -> what the module wants
+  local k="$1" v="$2" out=() p
+  case "$k" in
+    enabled|wrelease) case "${v,,}" in on|yes|true|1) echo 1;; off|no|false|0) echo 0;; *) echo "hde-socd: $k wants on/off" >&2; return 1;; esac ;;
+    mode) case "${v,,}" in last|0) echo 0;; neutral|1) echo 1;; *) echo "hde-socd: mode wants last|neutral" >&2; return 1;; esac ;;
+    wr_key|wr_mod|toggle_key) if [ "${v,,}" = none ]; then echo 0; else code "$v"; fi ;;
+    pairs) [ "${v,,}" = none ] && { echo ""; return; }
+           IFS=, read -ra ps <<<"$v"
+           for p in "${ps[@]}"; do [[ $p == *:* ]] || { echo "hde-socd: pairs wants a:d,w:s" >&2; return 1; }
+             out+=("$(code "${p%%:*}"):$(code "${p##*:}")") || return 1; done
+           (IFS=,; echo "${out[*]}") ;;
+    *) echo "hde-socd: unknown setting: $k" >&2; return 1 ;;
+  esac
+}
+setp() {   # setting value  (root needed to write sysfs)
+  local v; loaded || die "module not loaded (hde-socd load)"
+  v=$(normval "$1" "$2") || exit 1
+  [ -w "$P/$1" ] || exec sudo "$0" set "$1" "$2"
+  printf '%s\n' "$v" > "$P/$1" || die "kernel rejected $1=$2"
+  echo "$1 = $v"
+}
+find_kdir() {
+  [ -n "$KDIR" ] && { echo "$KDIR"; return; }
+  local r d; r=$(uname -r)
+  for d in "/lib/modules/$r/build" "/usr/src/kernel-headers-$r"; do [ -d "$d" ] && { echo "$d"; return; }; done
+  d=$(ls -d /usr/src/kernel-headers-* 2>/dev/null | sort -V | tail -n1); [ -n "$d" ] && { echo "$d"; return; }
+  return 1
+}
+magic() { modinfo -F vermagic "$ko" 2>/dev/null | awk '{print $1}'; }
+
+case "$1" in
+  build)
+    if [ -d /usr/src/hde_socd-1.0 ] && command -v dkms >/dev/null; then   # installed on hollow: dkms keeps it built for every kernel
+      need_root build; dkms install hde_socd/1.0 -k "$(uname -r)" --force || die "dkms build failed (are the headers for $(uname -r) installed?)"; exit 0
+    fi
+    kd=$(find_kdir) || die "no kernel headers found. void: sudo xbps-install linux6.18-headers"
+    make -C "$src" KDIR="$kd" || die "build failed"
+    m=$(magic); r=$(uname -r)
+    echo "built for kernel $m (running $r)"
+    [ "$m" = "$r" ] || echo "WARNING: module won't load on the running kernel. reboot into $m, or install headers for $r and build again." ;;
+  load)
+    shift; need_root load "$@"
+    loaded && die "already loaded (hde-socd status)"
+    args=()
+    for a in "$@"; do k=${a%%=*}; v=${a#*=}; nv=$(normval "$k" "$v") || exit 1; args+=("$k=$nv"); done
+    if modinfo hde_socd >/dev/null 2>&1; then loadcmd=(modprobe hde_socd "${args[@]}")   # dkms/installed module
+    else
+      [ -f "$ko" ] || die "no module yet: run  hde-socd build"
+      [ "$(magic)" = "$(uname -r)" ] || die "module is built for $(magic) but this kernel is $(uname -r). reboot into the new kernel, or rebuild with matching headers"
+      loadcmd=(insmod "$ko" "${args[@]}")
+    fi
+    "${loadcmd[@]}" && echo "loaded. 'hde-socd off' or 'hde-socd rescue' if anything feels wrong" ;;
+  unload) need_root unload; loaded || die "not loaded"; rmmod hde_socd && echo unloaded ;;
+  rescue) if loaded; then [ -w "$P/enabled" ] || exec sudo "$0" rescue; echo 0 > "$P/enabled"; rmmod hde_socd && echo "off and unloaded"; else echo "not loaded"; fi ;;
+  status)
+    r=$(uname -r)
+    if loaded; then
+      echo "hde_socd: loaded"
+      for k in enabled mode wrelease wr_key wr_mod toggle_key pairs; do
+        v=$(cat "$P/$k"); extra=""
+        case "$k" in mode) [ "$v" = 0 ] && extra="last input wins" || extra="neutral" ;;
+          enabled|wrelease) [ "$v" = 0 ] && extra=off || extra=on ;;
+          wr_key|wr_mod|toggle_key) extra=$(name "$v") ;;
+          pairs) extra=$(IFS=,; for p in $v; do printf '%s:%s ' "$(name "${p%%:*}")" "$(name "${p##*:}")"; done) ;;
+        esac
+        printf '  %-11s %-10s %s\n' "$k" "$v" "$extra"
+      done
+    else echo "hde_socd: not loaded"; fi
+    echo "kernel $r; module $( [ -f "$ko" ] && echo "built for $(magic)" || echo "not built (hde-socd build)")" ;;
+  on|off) setp enabled "$1" ;;
+  wrelease) loaded || die "module not loaded"
+    if [ "$2" = toggle ]; then [ "$(cat "$P/wrelease")" = 0 ] && setp wrelease on || setp wrelease off; else setp wrelease "$2"; fi ;;
+  mode) setp mode "$2" ;;
+  pairs) setp pairs "$2" ;;
+  set) setp "$2" "$3" ;;
+  code) code "$2" ;;
+  *) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; [ -z "$1" ] || exit 2 ;;
+esac

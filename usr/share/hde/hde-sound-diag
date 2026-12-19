@@ -1,0 +1,200 @@
+#!/bin/bash
+# hde-sound-diag - says exactly why there is no sound: which step fails and what the kernel said.
+# read-only. needs only bash, grep, sed and awk. root is only used to read the kernel log when the
+# system locks it (dmesg_restrict): it asks doas/sudo once, or pass a saved log with --log FILE.
+# usage: hde-sound-diag [--log FILE] [--no-root] [--try]      (also: hde-sound diag)
+#   --try  if there is no card, reload the driver with each known option (needs root, asks once) and say which one works
+# exit: 0 = looks healthy, 1 = problem found, 2 = could not tell. a copy is saved in ~/.local/state/hde/sound-diag.txt
+state="${XDG_STATE_HOME:-$HOME/.local/state}/hde"
+# --try-root (internal, run as root): reload the driver with each known option, stop at the first that makes a card
+if [ "$1" = --try-root ]; then
+  [ "$(id -u)" = 0 ] || [ -n "$HDE_DIAG_ROOT_OK" ] || { echo "needs root"; exit 1; }
+  [ "$(cat "${HDE_DIAG_MODDIS:-/proc/sys/kernel/modules_disabled}" 2>/dev/null)" = 1 ] && { echo "  module loading is locked, cannot reload the driver"; exit 1; }
+  cf="${HDE_DIAG_CARDS:-/proc/asound/cards}"
+  for o in "enable_msi=0" "single_cmd=1" "probe_mask=1" "enable_msi=0 single_cmd=1" "enable_msi=0 probe_mask=1"; do
+    rmmod snd_hda_intel 2>/dev/null; modprobe snd_hda_intel $o 2>/dev/null; sleep 1
+    if [ -s "$cf" ] && ! grep -q 'no soundcards' "$cf"; then echo "  card appeared with: $o"; echo "WIN:$o"; exit 0; fi
+    echo "  no card with: $o  ($(dmesg 2>/dev/null | grep -iE 'hda|codec' | tail -n 1 | sed 's/^\[[^]]*\] //'))"
+  done
+  rmmod snd_hda_intel 2>/dev/null; modprobe snd_hda_intel 2>/dev/null
+  echo NONE; exit 1
+fi
+if [ -z "$HDE_DIAG_INNER" ]; then
+  mkdir -p "$state" 2>/dev/null
+  export HDE_DIAG_INNER=1 HDE_DIAG_COLOR=$([ -t 1 ] && echo 1 || echo 0)
+  "$0" "$@" 2>&1 | tee "$state/sound-diag.txt"; exit "${PIPESTATUS[0]}"
+fi
+logfile=""; noroot=0; try=0
+while [ $# -gt 0 ]; do case "$1" in
+  --log) logfile=$2; shift 2 ;;
+  --no-root) noroot=1; shift ;;
+  --try) try=1; shift ;;
+  *) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+esac; done
+if [ "$HDE_DIAG_COLOR" = 1 ]; then r=$'\e[31m'; g=$'\e[32m'; z=$'\e[0m'; else r=; g=; z=; fi
+cards_f="${HDE_DIAG_CARDS:-/proc/asound/cards}"
+pci_d="${HDE_DIAG_PCI:-/sys/bus/pci/devices}"
+say()  { printf '%s\n' "$*"; }
+good() { printf '  %sok%s    %s\n' "$g" "$z" "$*"; }
+bad()  { printf '  %sfail%s  %s\n' "$r" "$z" "$*"; }
+info() { printf '        %s\n' "$*"; }
+VERDICT=""; STATUS=2; found=0
+pciname() { case "$1:$2" in 0x8086:0x2668) echo "intel ich6 hda (qemu)";; 0x8086:0x293e) echo "intel ich9 hda (qemu)";; 0x8086:0x2415) echo "intel ac97";; *) echo "pci audio";; esac; }
+errname() { case "$1" in 2) echo "ENOENT: something it needs is missing";; 5) echo "EIO: i/o error talking to the device";; 12) echo "ENOMEM: out of memory (check SND_HDA_PREALLOC_SIZE / cma)";; 16) echo "EBUSY: claimed by another driver";; 19) echo "ENODEV: no such device or codec";; 22) echo "EINVAL: invalid argument or module option";; 110) echo "ETIMEDOUT: the device never answered";; *) echo "errno $1";; esac; }
+
+# ---- system
+say "hde-sound-diag"; say; say "system"
+kern=$(uname -r); vend=$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null); prod=$(cat /sys/class/dmi/id/product_name 2>/dev/null)
+virt=""
+case "$vend $prod" in *QEMU*|*KVM*|*Standard\ PC*) virt=qemu ;; *VMware*) virt=vmware ;; *VirtualBox*|*innotek*) virt=virtualbox ;; esac
+[ -z "$virt" ] && grep -q ' hypervisor' /proc/cpuinfo 2>/dev/null && virt=vm
+say "  kernel       $kern"
+if [ -n "$virt" ]; then say "  machine      virtual ($virt, ${prod:-unknown})"; else say "  machine      real hardware (${prod:-unknown})"; fi
+cl=$(grep -oE 'snd[A-Za-z0-9_.-]*(=[^ ]*)?' /proc/cmdline 2>/dev/null | tr '\n' ' ')
+say "  snd cmdline  ${cl:-none}"
+
+# ---- hardware
+say; say "audio hardware (pci)"
+devs=(); addrs=""
+for d in "$pci_d"/*; do
+  [ -r "$d/class" ] || continue; read -r c < "$d/class"
+  case "$c" in 0x0403*|0x0401*) devs+=("$d") ;; esac
+done
+bound=0
+if [ ${#devs[@]} -eq 0 ]; then
+  bad "no audio device on the pci bus"
+else
+  for d in "${devs[@]}"; do
+    a=${d##*/}; addrs="$addrs${addrs:+|}$a"; read -r v < "$d/vendor"; read -r p < "$d/device"
+    drv=none; if [ -L "$d/driver" ]; then drv=$(readlink "$d/driver"); drv=${drv##*/}; bound=$((bound+1)); fi
+    irq=$(cat "$d/irq" 2>/dev/null)
+    printf '  %s  %s:%s  %s  driver: %s  irq: %s\n' "$a" "${v#0x}" "${p#0x}" "$(pciname "$v" "$p")" "$drv" "${irq:-?}"
+  done
+fi
+sysmod="${HDE_DIAG_SYSMOD:-/sys/module}"
+if [ -d "$sysmod/snd_hda_intel" ]; then mod=loaded
+elif modprobe -n -q snd_hda_intel 2>/dev/null; then mod="available but not loaded"
+else mod="missing (not built for this kernel)"; fi
+say "  driver module snd_hda_intel: $mod"
+moddis=$(cat "${HDE_DIAG_MODDIS:-/proc/sys/kernel/modules_disabled}" 2>/dev/null)
+codecdrv=$(ls -d "$sysmod"/snd_hda_codec_* 2>/dev/null | head -n1); codecdrv=${codecdrv##*/}
+if [ "$mod" = loaded ]; then if [ -n "$codecdrv" ]; then say "  hda codec driver: $codecdrv"; else say "  hda codec driver: none loaded"; fi; fi
+if [ "$moddis" = 1 ]; then info "module loading is locked (kernel.modules_disabled=1): nothing can be loaded or unloaded after boot"; fi
+
+# ---- cards
+say; say "sound cards"
+ncards=0
+if [ -r "$cards_f" ] && ! grep -q 'no soundcards' "$cards_f"; then ncards=$(grep -cE '^ *[0-9]+ ' "$cards_f"); fi
+
+if [ "$ncards" -eq 0 ]; then
+  bad "the kernel has no sound card ($cards_f says none)"
+  STATUS=1
+  # ---- kernel log
+  LOG=""; LOGSRC=""
+  if [ -n "$logfile" ]; then LOG=$(cat "$logfile" 2>/dev/null); LOGSRC="file $logfile"
+  else
+    LOG=$(dmesg 2>/dev/null); LOGSRC=dmesg
+    [ -z "$LOG" ] && { LOG=$(journalctl -k -b --no-pager 2>/dev/null); LOGSRC=journal; }
+    if [ -z "$LOG" ]; then for f in /var/log/kern.log /var/log/socklog/kernel/current; do LOG=$(cat "$f" 2>/dev/null); [ -n "$LOG" ] && { LOGSRC=$f; break; }; done; fi
+    if [ -z "$LOG" ] && [ "$noroot" = 0 ] && [ -t 0 ]; then
+      say "        the kernel log is locked, asking for root once to read it..."
+      for rt in doas sudo; do command -v $rt >/dev/null && { LOG=$($rt dmesg 2>/dev/null); LOGSRC="$rt dmesg"; [ -n "$LOG" ] && break; }; done
+    fi
+  fi
+  audio=$(grep -iE 'snd[_-]|hda|azx|alsa|soundcore|codec|sof[-_ ]|intel_dspcfg' <<<"$LOG")
+  say; say "kernel log (${LOGSRC:-unreadable}): $(grep -c . <<<"$audio") audio lines"
+  rule() { # regex | title | meaning | try
+    local m; m=$(grep -iE "$1" <<<"$audio" | tail -n 3); [ -z "$m" ] && return 1
+    found=$((found+1)); [ -z "$VERDICT" ] && VERDICT="$2"
+    say; say "  found: $2"; sed 's/^/    kernel: /' <<<"$m"; say "    meaning: $3"; say "    try: $4"
+  }
+  nocodecdrv=0
+  if grep -qi 'Cannot probe codecs' <<<"$audio" && [ -z "$codecdrv" ] && [ "$mod" = loaded ]; then
+    nocodecdrv=1
+    rule 'Cannot probe codecs' "no hda codec driver is loaded (snd-hda-codec-generic)" \
+      "the controller found the codec, but no codec driver was loaded for it, so binding failed and the driver gave up with 'Cannot probe codecs'. since linux 6.17 the hda codec drivers are separate modules (snd-hda-codec-generic and others), and nothing loaded one in time. the hardware and the vm are fine." \
+      "load it at boot: put snd-hda-codec-generic in /etc/modules-load.d/ (hde installs hollow-sound.conf for this) and reboot, or boot once with modules-load=snd-hda-codec-generic. after a boot module loading is locked, so it cannot be fixed live."
+  fi
+  [ "$nocodecdrv" = 0 ] && rule 'Cannot probe codecs' "hda controller is up but no codec answered" \
+    "the driver reset the hda link and no codec answered, so it gave up and never made a card: the kernel never got a reply from the codec chip." \
+    "boot with snd_hda_intel.enable_msi=0, then snd_hda_intel.single_cmd=1, then snd_hda_intel.probe_mask=1 (one at a time). in a vm also check the vm has a codec device (hda-duplex)."
+  rule 'no codecs found' "the codec bus is empty" \
+    "the controller sees nothing on its link at all." \
+    "vm: add a codec to the sound device (hda-duplex / <codec type='duplex'/>). real hardware: do a full power-off, check the bios for onboard audio."
+  rule 'azx_get_response timeout|No response from codec|switching to (polling|single_cmd)|CORB reset timeout|RIRB' "the codec talks too unreliably" \
+    "commands to the codec time out, usually because its interrupts never arrive." \
+    "boot with snd_hda_intel.enable_msi=0, then snd_hda_intel.single_cmd=1."
+  rule 'Codec #[0-9]+ probe error' "a codec slot is broken" \
+    "the firmware reports a codec slot that does not answer; the driver disables it." \
+    "boot with snd_hda_intel.probe_mask=1 (or the slot number that works)."
+  rule 'firmware.*(failed|not found|error)|Direct firmware load' "missing sound firmware" \
+    "the sound driver wants a firmware file that is not installed." "install the firmware packages (linux-firmware, sof-firmware) and reboot."
+  rule 'sof.*(error|failed|timeout)' "intel sof dsp driver failed" \
+    "the modern intel dsp path failed to start." "boot with snd_intel_dspcfg.dsp_driver=1 to force the plain hda driver."
+  rule 'module verification failed|Required key not available|Loading of unsigned module' "a sound module was refused (signature)" \
+    "module signing is enforced and a sound module is not signed with this kernel's key." "sign the module, or rebuild it with the kernel."
+  rule 'Unknown symbol' "sound modules do not match this kernel" \
+    "a module was built for another kernel version." "reinstall the kernel and its modules together."
+  if [ -n "$addrs" ]; then
+    m=$(grep -E "DMAR|AMD-Vi|IO_PAGE_FAULT" <<<"$LOG" | grep -E "$addrs" | tail -n 3)
+    if [ -n "$m" ]; then found=$((found+1)); [ -z "$VERDICT" ] && VERDICT="the iommu blocked the audio device"
+      say; say "  found: the iommu blocked the audio device"; sed 's/^/    kernel: /' <<<"$m"
+      say "    meaning: dma from the sound controller was blocked."; say "    try: boot with iommu=pt or intel_iommu=off."; fi
+    m=$(grep -iE "probe (of|with driver).*failed with error -?[0-9]+" <<<"$LOG" | grep -E "$addrs" | tail -n 1)
+    if [ -n "$m" ]; then n=$(sed -E 's/.*error -?([0-9]+).*/\1/' <<<"$m"); found=$((found+1)); [ -z "$VERDICT" ] && VERDICT="driver probe failed: $(errname "$n")"
+      say; say "  found: driver probe failed"; say "    kernel: $m"; say "    meaning: $(errname "$n")"; fi
+  fi
+  if [ $found -eq 0 ]; then
+    say
+    if [ -z "$LOG" ]; then VERDICT="cannot tell: the kernel log is locked"; STATUS=2; say "  $VERDICT. run it again as root: doas hde-sound-diag"
+    elif [ ${#devs[@]} -eq 0 ]; then VERDICT="no audio device reaches this system"
+      if [ -n "$virt" ]; then say "  $VERDICT. the vm has no sound device: add <sound model='ich9'/> with a codec."; else say "  $VERDICT. check the bios for onboard audio."; fi
+    elif [ "$mod" != loaded ]; then VERDICT="the sound driver is not loaded ($mod)"; say "  $VERDICT. try: doas modprobe snd_hda_intel"
+    else VERDICT="no audio error in the kernel log; the driver was never asked to bind"; say "  $VERDICT."; fi
+  fi
+else
+  # ---- healthy so far: check the rest of the chain
+  STATUS=0
+  good "$ncards card(s) registered"; sed 's/^/        /' "$cards_f" | grep -E '^ +[0-9]+ '
+  for c in /proc/asound/card*/codec#*; do [ -r "$c" ] && info "codec: $(head -n1 "$c" | sed 's/^Codec: //')"; done
+  nodes=(/dev/snd/controlC*)
+  if [ -e "${nodes[0]}" ] && { [ ! -r "${nodes[0]}" ] || [ ! -w "${nodes[0]}" ]; }; then bad "this user cannot open the sound device (${nodes[0]})"; info "add the user to the audio group, then log in again."; STATUS=1; VERDICT="no permission on /dev/snd"; fi
+  srv=""; for s in pipewire pulseaudio; do pgrep -x $s >/dev/null 2>&1 && srv=$s; done
+  if [ -n "$srv" ]; then good "sound server running ($srv)"; else bad "no sound server running (pipewire / pulseaudio)"; info "start pipewire (and wireplumber) in the session."; STATUS=1; [ -z "$VERDICT" ] && VERDICT="no sound server running"; fi
+  pl=""; for p in pw-play paplay aplay; do command -v $p >/dev/null && pl="$pl $p"; done
+  if [ -n "$pl" ]; then good "player found:$pl"; else bad "no player (pw-play / paplay / aplay), hde-sound cannot play anything"; STATUS=1; [ -z "$VERDICT" ] && VERDICT="no audio player installed"; fi
+  if command -v wpctl >/dev/null 2>&1 && [ "$srv" = pipewire ]; then
+    out=$(wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>&1 | grep -vE '^[EWI] [0-9:.]+ ')
+    case "$out" in *"Could not connect"*) bad "pipewire is running but this shell cannot reach it"; info "run this from inside the desktop session (needs XDG_RUNTIME_DIR), or as the session user."; STATUS=1; [ -z "$VERDICT" ] && VERDICT="cannot reach pipewire from this shell" ;;
+      *MUTED*) bad "default output is muted ($out)"; info "unmute: wpctl set-mute @DEFAULT_AUDIO_SINK@ 0"; STATUS=1; [ -z "$VERDICT" ] && VERDICT="default output is muted" ;;
+      Volume*) good "default output: $out" ;;
+      *) bad "no default output device"; info "wpctl said: $(tail -n1 <<<"$out")"; STATUS=1; [ -z "$VERDICT" ] && VERDICT="no default output device" ;; esac
+  fi
+  [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/hde/sounds-muted" ] && { bad "hde sounds are muted (hde-sound unmute)"; STATUS=1; [ -z "$VERDICT" ] && VERDICT="hde sounds are muted"; }
+  if [ $STATUS = 0 ]; then
+    VERDICT="the sound chain looks healthy"
+    [ -n "$virt" ] && say && say "  in a vm, if you still hear nothing, the host side is the cause: the vm's <audio> backend must be pulseaudio/pipewire, not none."
+  fi
+fi
+  if [ "$try" = 1 ] && [ "$STATUS" = 1 ] && [ "$moddis" = 1 ]; then
+    say; say "not trying driver options: module loading is locked (kernel.modules_disabled=1), so the driver cannot be reloaded here."
+    say "  put fixes in /etc/modules-load.d or on the kernel command line, then reboot."
+  fi
+  if [ "$try" = 1 ] && [ "$STATUS" = 1 ] && [ "$mod" = loaded ] && [ "$moddis" != 1 ]; then
+    say; say "trying driver options (this reloads snd_hda_intel)"
+    rt=""; for c in doas sudo; do command -v $c >/dev/null && { rt=$c; break; }; done
+    if [ -n "$HDE_DIAG_ROOT_OK" ]; then res=$("$0" --try-root); elif [ -n "$rt" ]; then res=$($rt "$0" --try-root); else res=""; say "  no doas or sudo found, run as root: hde-sound-diag --try"; fi
+    grep -vE '^(WIN:|NONE)' <<<"$res"
+    win=$(sed -n 's/^WIN://p' <<<"$res" | head -n1)
+    if [ -n "$win" ]; then
+      VERDICT="the sound card works with the driver option: $win"; STATUS=1
+      say; say "  that is the cause: the driver only works with that option."
+      say "  keep it for now: echo 'options snd_hda_intel $win' | doas tee /etc/modprobe.d/hde-sound.conf"
+      say "  or put snd_hda_intel.${win// /  snd_hda_intel.} on the kernel command line."
+    elif grep -q NONE <<<"$res"; then
+      VERDICT="no driver option gives a card (a missing codec driver is not fixed by options, see the checks above)"
+      say; say "  none of the options gives a card. check the codec driver line above."
+    fi
+  fi
+say; say "verdict: $VERDICT"
+exit $STATUS

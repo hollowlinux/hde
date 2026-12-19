@@ -1,0 +1,67 @@
+#!/bin/bash
+# hde-sound play EVENT | play-wait EVENT | test EVENT | list | packs | use PACK | import PATH | mute | unmute | status | diag
+# A sound pack is a folder of audio files named after events, plus an optional pack.conf:
+#   startup shutdown logoff error notify minimize restore   (.ogg .wav .flac .mp3 .oga)
+# Packs live in <hde dir>/sounds (shipped) and ~/.local/share/hde/sounds (user). pack.conf is only
+# parsed (NAME="..."), never executed, so an imported pack cannot run code.
+dir="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+sys="${HDE_SOUNDS:-$dir/sounds}"
+usr="${XDG_DATA_HOME:-$HOME/.local/share}/hde/sounds"
+cfg="${XDG_CONFIG_HOME:-$HOME/.config}/hde/sound-pack"
+mutefile="${XDG_CONFIG_HOME:-$HOME/.config}/hde/sounds-muted"
+events="startup shutdown logoff error notify minimize restore"
+valid() { [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]] && [ "$1" != "." ] && [ "$1" != ".." ]; }
+conf() { sed -n "s/^$2=\"\(.*\)\"\$/\1/p" "$1/pack.conf" 2>/dev/null | head -n1; }
+find_pack() { for d in "$usr/$1" "$sys/$1"; do [ -d "$d" ] && { echo "$d"; return 0; }; done; return 1; }
+current() { local p; p=$(cat "$cfg" 2>/dev/null); valid "$p" && echo "$p" || echo theme; }
+# "theme" = follow the desktop theme: pack named like the theme (199x, 2009; -dark variants share it), else default
+resolve() { local p t; p=$(current)
+  if [ "$p" = theme ]; then t=$(cat "${HDE_STATE:-$HOME/.local/state/hde}/current-theme" "$dir/current-theme" 2>/dev/null | head -n1); t=${t%-dark}
+    valid "$t" && find_pack "$t" >/dev/null && echo "$t" || echo default
+  else echo "$p"; fi; }
+event_file() { local e; for e in ogg wav flac mp3 oga; do [ -f "$1/$2.$e" ] && { echo "$1/$2.$e"; return 0; }; done; return 1; }
+case "$1" in
+  play|play-wait|test)   # "test" plays even when sounds are muted; "play-wait" blocks until it ends (max 8 s)
+    if [ "$1" != test ] && { [ -n "$HDE_MUTE" ] || [ -f "$mutefile" ]; }; then exit 0; fi
+    valid "$2" || exit 1
+    pack=$(find_pack "$(resolve)") || pack=$(find_pack default) || exit 0
+    f=$(event_file "$pack" "$2") || exit 0
+    for p in pw-play paplay aplay; do command -v "$p" >/dev/null || continue
+      [ "$1" = play-wait ] && { timeout 8 "$p" "$f" >/dev/null 2>&1; exit 0; }
+      exec setsid -f "$p" "$f" >/dev/null 2>&1; done
+    exit 1 ;;
+  list)
+    cur=$(current); printf '%s theme - match the desktop theme (now: %s)\n' "$([ "$cur" = theme ] && echo '*' || echo ' ')" "$(resolve)"
+    for d in "$sys"/*/ "$usr"/*/; do
+      [ -d "$d" ] || continue; n=$(basename "$d")
+      printf '%s %s - %s [%s]\n' "$([ "$n" = "$cur" ] && echo '*' || echo ' ')" "$n" "$(conf "$d" NAME)" "$(conf "$d" LICENSE)"
+    done ;;
+  use)
+    [ "$2" = theme ] || { valid "$2" && find_pack "$2" >/dev/null; } || { echo "no such pack: $2" >&2; exit 1; }
+    mkdir -p "$(dirname "$cfg")"; echo "$2" > "$cfg" ;;
+  import)
+    src="$2"; [ -e "$src" ] || { echo "usage: hde-sound import <folder|.zip>" >&2; exit 1; }
+    name=$(basename "${src%.zip}"); valid "$name" || { echo "pack name must be letters, digits, . _ -" >&2; exit 1; }
+    tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+    if [ -d "$src" ]; then cp -r "$src"/. "$tmp"/
+    else command -v unzip >/dev/null || { echo "unzip is needed for .zip packs" >&2; exit 1; }; unzip -q "$src" -d "$tmp" || exit 1
+         [ "$(ls "$tmp" | wc -l)" = 1 ] && [ -d "$tmp/$(ls "$tmp")" ] && tmp2="$tmp/$(ls "$tmp")" && tmp="$tmp2"; fi
+    found=""; missing=""
+    for e in $events; do if event_file "$tmp" "$e" >/dev/null; then found="$found $e"; else missing="$missing $e"; fi; done
+    [ -n "$found" ] || { echo "no usable sounds found (expected files named: $events)" >&2; exit 1; }
+    [ -f "$tmp/pack.conf" ] || printf 'NAME="%s"\nLICENSE="supplied by the user"\n' "$name" > "$tmp/pack.conf"
+    mkdir -p "$usr/$name" && cp -r "$tmp"/. "$usr/$name"/ || exit 1
+    echo "imported '$name' (events:$found)"; [ -n "$missing" ] && echo "not in the pack (falls back to silence):$missing"
+    echo "use it with: hde-sound use $name" ;;
+  packs)       # machine-readable: name<TAB>label<TAB>1 if current
+    cur=$(current); printf 'theme\tmatch theme\t%s\n' "$([ "$cur" = theme ] && echo 1 || echo 0)"
+    for d in "$sys"/*/ "$usr"/*/; do
+      [ -d "$d" ] || continue; n=$(basename "$d")
+      printf '%s\t%s\t%s\n' "$n" "$(conf "$d" NAME)" "$([ "$n" = "$cur" ] && echo 1 || echo 0)"
+    done ;;
+  mute)   mkdir -p "$(dirname "$mutefile")"; : > "$mutefile" ;;
+  unmute) rm -f "$mutefile" ;;
+  status) [ -f "$mutefile" ] && echo muted || echo on ;;
+  diag) shift; exec "$dir/hde-sound-diag" "$@" ;;
+  *) echo "usage: hde-sound play|play-wait|test EVENT | list | packs | use PACK | import <folder|.zip> | mute | unmute | status | diag" >&2; exit 1 ;;
+esac

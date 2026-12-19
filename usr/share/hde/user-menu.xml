@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<interface>
+  <object class="GtkMenu" id="menu">
+    <child><object class="GtkMenuItem" id="lock"><property name="label">lock screen</property></object></child>
+    <child><object class="GtkMenuItem" id="logout"><property name="label">logout</property></object></child>
+    <child><object class="GtkMenuItem" id="restart"><property name="label">restart</property></object></child>
+    <child><object class="GtkMenuItem" id="shutdown"><property name="label">shutdown</property></object></child>
+    <child><object class="GtkMenuItem" id="suspend"><property name="label">suspend</property></object></child>
+  </object>
+</interface>

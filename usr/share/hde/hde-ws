@@ -1,0 +1,7 @@
+#!/bin/bash
+# hde-ws N : switch the labwc workspace to N (1-8).
+# Sends Super+N through a virtual keyboard (wtype); labwc binds W-N to GoToDesktop in rc.xml.
+n="$1"
+[[ "$n" =~ ^[1-8]$ ]] || { echo "usage: hde-ws 1-8" >&2; exit 1; }
+command -v wtype >/dev/null || { echo "hde-ws: wtype is not installed" >&2; exit 1; }
+exec wtype -M logo -k "$n" -m logo

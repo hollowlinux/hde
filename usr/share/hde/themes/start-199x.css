@@ -1,0 +1,14 @@
+/* hde-start, 199x family. colours come from popup.css (@hde_*) and start-colors.css (@banner_*) */
+window { background: transparent; }
+.menu, .subpanel { background: @hde_bg; border: 2px solid; border-color: @hde_light @hde_dark @hde_dark @hde_light; }
+.subpanel { padding: 2px; }
+.banner { background-image: linear-gradient(to top, @banner_a, @banner_b); min-width: 34px; }
+.banner label { color: #ffffff; font-family: "Cantarell"; font-weight: 100; font-size: 30px; letter-spacing: -1px; }
+.list { padding: 2px; }
+.mi { background-image: none; background-color: transparent; border: none; border-radius: 0; box-shadow: none; padding: 2px 8px 2px 6px; min-height: 0; min-width: 170px; }
+.mi label { color: @hde_fg; font-family: Sans; font-size: 12px; font-weight: normal; }
+.mi:hover, .mi:focus { background-image: none; background-color: @hde_sel; }
+.mi:hover label { color: @hde_selfg; }
+.sep { background-color: @hde_dark; min-height: 1px; margin: 3px 3px; }
+.mi image { color: @hde_fg; }
+.mi:hover image { color: @hde_selfg; }

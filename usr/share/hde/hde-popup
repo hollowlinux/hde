@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+# hde-popup calendar|clock : small win98-style popups for the hde top bar.
+# Click the same bar item again (or press Esc / click away) to close. Everything lowercase.
+import sys, os, math, signal, calendar, datetime
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, GLib, Gdk
+
+kind = sys.argv[1] if len(sys.argv) > 1 else "calendar"
+if kind not in ("calendar", "clock"):
+    sys.exit("usage: hde-popup calendar|clock")
+
+# toggle: if one is already open, close it and exit
+pidfile = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), f"hde-popup-{kind}.pid")
+try:
+    old = int(open(pidfile).read())
+    os.kill(old, signal.SIGTERM)
+    os.remove(pidfile)
+    sys.exit(0)
+except (FileNotFoundError, ValueError, ProcessLookupError, PermissionError):
+    pass
+open(pidfile, "w").write(str(os.getpid()))
+signal.signal(signal.SIGTERM, lambda *a: Gtk.main_quit())
+
+GLib.set_prgname("hde-" + kind)   # app-id (hde-calendar / hde-clock): labwc uses it for the title-bar icon and window rules
+css = Gtk.CssProvider()
+# theme-specific look lives in themes/<current-theme>/popup.css
+here = os.path.dirname(os.path.realpath(__file__))
+def _theme():
+    st = os.environ.get("HDE_STATE") or os.path.expanduser("~/.local/state/hde")
+    for p in (os.path.join(st, "current-theme"), os.path.join(here, "current-theme")):
+        try: return open(p).read().strip()
+        except FileNotFoundError: pass
+    return "default"
+theme = _theme()
+css.load_from_path(os.path.join(here, "themes", theme, "popup.css"))
+Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+win = Gtk.Window(title=kind)
+win.set_resizable(False)
+win.set_keep_above(True)
+win.set_border_width(8)
+win.connect("destroy", lambda *a: Gtk.main_quit())
+win.connect("key-press-event", lambda w, e: win.destroy() if e.keyval == Gdk.KEY_Escape else None)
+seen_active = [False]
+def on_active(w, _):
+    if w.is_active(): seen_active[0] = True
+    elif seen_active[0]: w.destroy()      # clicked away
+win.connect("notify::is-active", on_active)
+
+if kind == "calendar":
+    today = datetime.date.today()
+    state = {"y": today.year, "m": today.month}
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6); win.add(box)
+    head = Gtk.Box(spacing=6); box.pack_start(head, False, False, 0)
+    prev, nxt, title = Gtk.Button(label="<"), Gtk.Button(label=">"), Gtk.Label()
+    head.pack_start(prev, False, False, 0); head.pack_start(title, True, True, 0); head.pack_start(nxt, False, False, 0)
+    grid = Gtk.Grid(column_homogeneous=True); box.pack_start(grid, False, False, 0)
+    def draw():
+        for c in grid.get_children(): grid.remove(c)
+        y, m = state["y"], state["m"]
+        title.set_text(f"{calendar.month_name[m].lower()} {y}")
+        for i, d in enumerate(["mo", "tu", "we", "th", "fr", "sa", "su"]):
+            l = Gtk.Label(label=d); l.get_style_context().add_class("dow"); grid.attach(l, i, 0, 1, 1)
+        for r, week in enumerate(calendar.Calendar(0).monthdatescalendar(y, m), 1):
+            for i, d in enumerate(week):
+                l = Gtk.Label(label=str(d.day)); sc = l.get_style_context(); sc.add_class("day")
+                if d.month != m: sc.add_class("dim")
+                if d == today: sc.add_class("today")
+                grid.attach(l, i, r, 1, 1)
+        grid.show_all()
+    def step(delta):
+        mm = state["y"] * 12 + state["m"] - 1 + delta
+        state["y"], state["m"] = mm // 12, mm % 12 + 1; draw()
+    prev.connect("clicked", lambda *a: step(-1)); nxt.connect("clicked", lambda *a: step(1))
+    draw()
+else:
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6); win.add(box)
+    area = Gtk.DrawingArea(); area.set_size_request(150, 150); box.pack_start(area, False, False, 0)
+    digital = Gtk.Label(); box.pack_start(digital, False, False, 0)
+    def paint(w, cr):
+        now = datetime.datetime.now(); cx = cy = 75
+        cr.set_source_rgb(1, 1, 1); cr.arc(cx, cy, 70, 0, 2 * math.pi); cr.fill_preserve()
+        cr.set_source_rgb(.25, .25, .25); cr.set_line_width(2); cr.stroke()
+        cr.set_source_rgb(0, 0, 0)
+        for i in range(12):
+            a = i * math.pi / 6; r1 = 62 if i % 3 == 0 else 66
+            cr.move_to(cx + r1 * math.sin(a), cy - r1 * math.cos(a)); cr.line_to(cx + 70 * math.sin(a), cy - 70 * math.cos(a)); cr.stroke()
+        def hand(frac, length, width, rgb):
+            a = frac * 2 * math.pi; cr.set_source_rgb(*rgb); cr.set_line_width(width)
+            cr.move_to(cx, cy); cr.line_to(cx + length * math.sin(a), cy - length * math.cos(a)); cr.stroke()
+        hand(((now.hour % 12) + now.minute / 60) / 12, 38, 4, (0, 0, .5))
+        hand((now.minute + now.second / 60) / 60, 54, 3, (0, 0, .5))
+        hand(now.second / 60, 60, 1, (.6, 0, 0))
+    area.connect("draw", paint)
+    def tick():
+        digital.set_text(datetime.datetime.now().strftime("%H:%M:%S")); area.queue_draw(); return True
+    tick(); GLib.timeout_add_seconds(1, tick)
+
+win.show_all()
+try: Gtk.main()
+finally:
+    try: os.remove(pidfile)
+    except FileNotFoundError: pass

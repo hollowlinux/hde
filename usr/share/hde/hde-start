@@ -1,0 +1,392 @@
+#!/usr/bin/env python3
+# hde-start : the start menu.
+#   199x : win98-style list with a gradient "hollow" banner and cascading sub-menus
+#   2009 : two columns (programs + search on the left, places + shut down on the right)
+#   classic (hollow classic, the default theme) : one flat column, head with logo + user, search, programs, footer with settings / log off / shut down
+# Click the start button again, press Esc, or click anywhere else to close. Everything lowercase.
+import os, sys, signal, subprocess
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
+gi.require_version("GtkLayerShell", "0.1")
+from gi.repository import Gtk, Gdk, GLib, Gio, GdkPixbuf, GtkLayerShell
+
+here = os.path.dirname(os.path.realpath(__file__))
+
+# ---- toggle: a second click on the start button closes the open menu
+pidfile = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "hde-start.pid")
+def is_start(pid):
+    try: return b"hde-start" in open(f"/proc/{pid}/cmdline", "rb").read()
+    except OSError: return False
+try:
+    old = int(open(pidfile).read())
+    if old != os.getpid() and is_start(old):
+        os.kill(old, signal.SIGTERM)
+        try: os.remove(pidfile)
+        except FileNotFoundError: pass
+        sys.exit(0)
+except (FileNotFoundError, ValueError, ProcessLookupError, PermissionError):
+    pass
+open(pidfile, "w").write(str(os.getpid()))
+signal.signal(signal.SIGTERM, lambda *a: Gtk.main_quit())
+GLib.set_prgname("hde-start")
+
+# ---- theme: colours come from the theme's popup.css, shape from start-<family>.css
+theme = os.environ.get("HDE_THEME", "")
+if not theme:
+    theme = "default"
+    _st = os.environ.get("HDE_STATE") or os.path.expanduser("~/.local/state/hde")
+    for _p in (os.path.join(_st, "current-theme"), os.path.join(here, "current-theme")):
+        try: theme = open(_p).read().strip(); break
+        except FileNotFoundError: pass
+# family = layout (199x list / 2009 two columns / classic single column), skin = which start-<skin>.css dresses it
+family = "199x" if theme.startswith("199x") else "classic" if theme.startswith("default") else "2009"
+skin = "default" if family == "classic" else family
+Gtk.Settings.get_default().set_property("gtk-icon-theme-name", "Adwaita")
+screen = Gdk.Screen.get_default()
+def load_css(path):
+    if os.path.exists(path):
+        p = Gtk.CssProvider(); p.load_from_path(path)
+        Gtk.StyleContext.add_provider_for_screen(screen, p, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+tdir = os.path.join(here, "themes", theme)
+load_css(os.path.join(tdir, "popup.css"))
+load_css(os.path.join(tdir, "start-colors.css"))
+load_css(os.path.join(here, "themes", f"start-{skin}.css"))
+
+# ---- actions
+q = GLib.shell_quote
+def sh(cmd):
+    subprocess.Popen(cmd, shell=True, start_new_session=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    Gtk.main_quit()
+HS = q(os.path.join(here, "hde-session"))          # inherits HDE_DRY_RUN from the bar in the test setup
+HSET = q(os.path.join(here, "hde-settings"))
+def folder(kind): return GLib.get_user_special_dir(kind) or GLib.get_home_dir()
+def thunar(kind): return "thunar " + q(folder(kind))
+def note(t, m): return "notify-send " + q(t) + " " + q(m)
+D = GLib.UserDirectory
+MAIL = note("hde", "mail: coming soon")
+ABOUT = note("about hde", "hollowlinux.cc")
+BUNNIES = "sh -c " + q('if [ -d "$HOME/bunnies :D" ]; then exec thunar "$HOME/bunnies :D"; else exec firefox https://hollow.rocks/bunnies; fi')
+
+SUBS = {
+    "settings": [("preferences-system", "desktop settings", HSET),
+                 ("preferences-desktop-display", "displays", "wdisplays"),
+                 ("multimedia-volume-control", "sound", "pavucontrol")],
+    "power":    [("system-suspend", "suspend", HS + " suspend"),
+                 ("system-reboot", "restart", HS + " restart"),
+                 ("system-shutdown", "shut down", HS + " shutdown")],
+}
+
+def apps():
+    seen, out = set(), []
+    for a in Gio.AppInfo.get_all():
+        n = a.get_name()
+        if not a.should_show() or n.lower() in seen: continue
+        seen.add(n.lower()); out.append(a)
+    return sorted(out, key=lambda a: a.get_name().lower())
+
+# ---- widgets
+ALIAS = {"applications-all": "view-app-grid", "mail-client": "mail-unread", "firefox": "web-browser",
+         "system-suspend": "media-playback-pause", "utilities-system-monitor": "view-list"}
+def icon_widget(name, size):
+    th = Gtk.IconTheme.get_default()
+    base = ALIAS.get(name, name)
+    for cand in (base + "-symbolic", base, "application-x-executable"):
+        if th.has_icon(cand): name = cand; break
+    img = Gtk.Image.new_from_icon_name(name, Gtk.IconSize.MENU); img.set_pixel_size(size)
+    img.get_style_context().add_class("ico")
+    return img
+
+def make_item(icon, label, action, size, cls="item", hides=True, gicon=None):
+    b = Gtk.Button(); b.set_relief(Gtk.ReliefStyle.NONE)
+    sc = b.get_style_context(); sc.add_class("mi"); sc.add_class(cls)
+    box = Gtk.Box(spacing=8)
+    if gicon is not None:
+        img = Gtk.Image.new_from_gicon(gicon or Gio.ThemedIcon.new("application-x-executable"), Gtk.IconSize.MENU)
+        img.set_pixel_size(size)
+    else:
+        img = icon_widget(icon, size)
+    box.pack_start(img, False, False, 0)
+    lbl = Gtk.Label(label=label); lbl.set_xalign(0); lbl.set_ellipsize(3)
+    box.pack_start(lbl, True, True, 0)
+    sub = isinstance(action, tuple)
+    if sub:
+        arrow = Gtk.Label(label="▸"); arrow.get_style_context().add_class("arrow"); box.pack_end(arrow, False, False, 0)
+        b.connect("enter-notify-event", lambda w, e: show_sub(action[1], w))
+        b.connect("clicked", lambda w: show_sub(action[1], w))
+    else:
+        if hides: b.connect("enter-notify-event", lambda *a: hide_sub())
+        b.connect("clicked", lambda *a: action() if callable(action) else sh(action))
+    b.add(box)
+    return b
+
+def app_item(a, size, cls="item", hides=False):
+    return make_item(None, a.get_name(), lambda a=a: (a.launch([], None), Gtk.main_quit()), size, cls, hides,
+                     gicon=a.get_icon() or False)
+
+def sep():
+    s = Gtk.Separator(); s.get_style_context().add_class("sep"); return s
+
+# ---- sub-panels (cascading menus)
+panels = {}
+def build_panel(key):
+    p = Gtk.Box(orientation=Gtk.Orientation.VERTICAL); p.get_style_context().add_class("subpanel")
+    if key == "programs":
+        inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        for a in apps(): inner.pack_start(app_item(a, 16), False, False, 0)
+        sw = Gtk.ScrolledWindow(); sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sw.set_propagate_natural_height(True); sw.set_propagate_natural_width(True)
+        sw.set_max_content_height(400); sw.add(inner); p.pack_start(sw, True, True, 0)
+        p._sw = sw
+    else:
+        for ic, lb, ac in SUBS[key]: p.pack_start(make_item(ic, lb, ac, 16, hides=False), False, False, 0)
+    return p
+
+def hide_sub():
+    for p in panels.values(): p.hide()
+    subholder.hide()
+
+def show_sub(key, w):
+    for p in panels.values(): p.hide()
+    p = panels.get(key)
+    if p is None:
+        p = panels[key] = build_panel(key); subholder.put(p, 0, 0)
+    p.show_all(); subholder.show()
+    p.set_size_request(-1, -1)
+    nw, nh = p.get_preferred_width()[1], p.get_preferred_height()[1]
+    p.set_size_request(nw, nh)   # Gtk.Fixed hands out the minimum size, so pin the natural one
+    mh = menu.get_allocated_height(); ph = nh
+    sw = getattr(p, "_sw", None)
+    if sw is not None and nh > mh:   # never taller than the menu: shrink the scroll area instead of running off the screen
+        cur = sw.get_max_content_height()
+        sw.set_max_content_height(max(80, cur - (nh - mh)))
+        p.set_size_request(-1, -1)
+        nw, nh = p.get_preferred_width()[1], p.get_preferred_height()[1]
+        p.set_size_request(nw, nh); ph = nh
+    t = w.translate_coordinates(menu, 0, 0)
+    y = max(0, min(t[1] if t else 0, mh - ph))
+    subholder.move(p, 0, y)
+    subholder.set_size_request(nw, mh)
+
+# ---- windows
+def transparent(w):
+    w.set_visual(screen.get_rgba_visual()); w.set_app_paintable(True)
+
+def layer(w, lyr, kb, edges):
+    GtkLayerShell.init_for_window(w)
+    GtkLayerShell.set_layer(w, lyr)
+    try: GtkLayerShell.set_keyboard_mode(w, kb)
+    except Exception: pass
+    for e in edges: GtkLayerShell.set_anchor(w, e, True)
+E = GtkLayerShell.Edge
+
+catcher = Gtk.Window(); transparent(catcher); catcher.set_decorated(False)
+layer(catcher, GtkLayerShell.Layer.TOP, GtkLayerShell.KeyboardMode.NONE, (E.TOP, E.BOTTOM, E.LEFT, E.RIGHT))
+catcher.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+catcher.connect("button-press-event", lambda *a: Gtk.main_quit())
+
+win = Gtk.Window(); transparent(win); win.set_decorated(False); win.set_resizable(False)
+layer(win, GtkLayerShell.Layer.OVERLAY, GtkLayerShell.KeyboardMode.EXCLUSIVE, (E.BOTTOM, E.LEFT))
+# the menu is on the overlay layer, which does not avoid the taskbar's exclusive zone: keep clear of a bottom bar by hand
+bar_h = 0
+try:
+    import json
+    _bc = json.load(open(os.environ.get("HDE_GEN_DIR", os.path.expanduser("~/.config/hde/generated")) + "/waybar/taskbar.json"))
+    if _bc.get("position", "bottom") == "bottom": bar_h = int(_bc.get("height", 30))
+except Exception:
+    bar_h = 30
+GtkLayerShell.set_margin(win, E.BOTTOM, 0)
+if skin == "default":   # small gap from the screen edge
+    GtkLayerShell.set_margin(win, E.LEFT, 6); GtkLayerShell.set_margin(win, E.BOTTOM, 6)
+win.connect("key-press-event", lambda w, e: Gtk.main_quit() if e.keyval == Gdk.KEY_Escape else False)
+root = Gtk.Box(); win.add(root)
+menu = Gtk.Box(); root.pack_start(menu, False, False, 0)
+subholder = Gtk.Fixed(); root.pack_start(subholder, False, False, 0)
+search = None
+
+if family == "199x":
+    menu.get_style_context().add_class("menu")
+    banner = Gtk.Box(); banner.get_style_context().add_class("banner")
+    word = Gtk.Label(label="hollow"); word.set_angle(90); word.set_valign(Gtk.Align.END)
+    word.set_margin_bottom(10); word.set_margin_start(2); word.set_margin_end(2)
+    banner.pack_start(word, True, True, 0)
+    lst = Gtk.Box(orientation=Gtk.Orientation.VERTICAL); lst.get_style_context().add_class("list")
+    menu.pack_start(banner, False, False, 0); menu.pack_start(lst, True, True, 0)
+    S = 18
+    for it in [
+        ("utilities-terminal", "terminal", "xfce4-terminal"),
+        ("system-file-manager", "files", "thunar"),
+        ("firefox", "web browser", "firefox"),
+        ("mail-client", "mail", MAIL),
+        None,
+        ("applications-all", "programs", ("sub", "programs")),
+        ("folder-documents", "documents", thunar(D.DIRECTORY_DOCUMENTS)),
+        ("preferences-system", "settings", ("sub", "settings")),
+        ("system-run", "run...", "xfce4-appfinder"),
+        None,
+        ("emote-love", "click for bunnies!", BUNNIES),
+        ("help-about", "about hde", ABOUT),
+        ("system-log-out", "log off", HS + " logout"),
+        ("system-shutdown", "shut down", ("sub", "power")),
+    ]:
+        lst.pack_start(sep() if it is None else make_item(*it, S), False, False, 0)
+elif family == "classic":
+    menu.get_style_context().add_class("hc")
+    col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL); col.get_style_context().add_class("hc-col")
+    menu.pack_start(col, False, False, 0)
+    head = Gtk.Box(spacing=10); head.get_style_context().add_class("hc-head")
+    try:
+        pb = GdkPixbuf.Pixbuf.new_from_file_at_size(os.path.join(tdir, "logo.png"), 26, 26)
+        head.pack_start(Gtk.Image.new_from_pixbuf(pb), False, False, 0)
+    except GLib.Error: pass
+    who = Gtk.Label(label=GLib.get_user_name().lower()); who.get_style_context().add_class("hc-who")
+    head.pack_start(who, False, False, 0)
+    col.pack_start(head, False, False, 0)
+    search = Gtk.SearchEntry(); search.set_placeholder_text("search programs"); search.get_style_context().add_class("search")
+    col.pack_start(search, False, False, 0)
+    stack = Gtk.Stack(); stack.set_size_request(320, 330); stack.set_vhomogeneous(True)
+    pinned = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    for ic, lb, ac in [("utilities-terminal", "terminal", "xfce4-terminal"),
+                       ("system-file-manager", "files", "thunar"),
+                       ("firefox", "web browser", "firefox"),
+                       ("mail-client", "mail", MAIL),
+                       ("emote-love", "click for bunnies!", BUNNIES),
+                       ("utilities-system-monitor", "task manager", "xfce4-taskmanager"),
+                       ("folder-documents", "documents", thunar(D.DIRECTORY_DOCUMENTS)),
+                       ("help-about", "about hde", ABOUT)]:
+        pinned.pack_start(make_item(ic, lb, ac, 20), False, False, 0)
+    allbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    for a in apps(): allbox.pack_start(app_item(a, 18, hides=False), False, False, 0)
+    allsw = Gtk.ScrolledWindow(); allsw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC); allsw.add(allbox)
+    results = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    stack.add_named(pinned, "pinned"); stack.add_named(allsw, "all"); stack.add_named(results, "results")
+    col.pack_start(stack, True, True, 0)
+    state = {"all": False, "first": None}
+    allbtn = Gtk.Button(); allbtn.set_relief(Gtk.ReliefStyle.NONE)
+    for c in ("mi", "item", "allp"): allbtn.get_style_context().add_class(c)
+    abox = Gtk.Box(spacing=8); alabel = Gtk.Label(label="all programs"); aarrow = Gtk.Label(label="▸")
+    abox.pack_start(alabel, False, False, 4); abox.pack_end(aarrow, False, False, 0); allbtn.add(abox)
+    def toggle_all(*a):
+        state["all"] = not state["all"]
+        search.set_text("")
+        stack.set_visible_child_name("all" if state["all"] else "pinned")
+        aarrow.set_text("◂" if state["all"] else "▸"); alabel.set_text("back" if state["all"] else "all programs")
+    allbtn.connect("clicked", toggle_all)
+    allbtn.connect("enter-notify-event", lambda *a: hide_sub())
+    col.pack_start(sep(), False, False, 4); col.pack_start(allbtn, False, False, 0)
+    def on_search(e):
+        text = e.get_text().strip().lower()
+        for c in results.get_children(): results.remove(c)
+        state["first"] = None
+        if not text:
+            stack.set_visible_child_name("all" if state["all"] else "pinned"); return
+        hits = [a for a in apps() if text in a.get_name().lower()][:8]
+        for a in hits: results.pack_start(app_item(a, 18, hides=False), False, False, 0)
+        if not hits:
+            n = Gtk.Label(label="no matches"); n.get_style_context().add_class("nomatch"); n.set_xalign(0); results.pack_start(n, False, False, 6)
+        state["first"] = hits[0] if hits else None
+        results.show_all(); stack.set_visible_child_name("results")
+    search.connect("search-changed", on_search)
+    search.connect("activate", lambda e: (state["first"].launch([], None), Gtk.main_quit()) if state["first"] else None)
+    foot = Gtk.Box(spacing=4); foot.get_style_context().add_class("hc-foot")
+    def fbtn(label, action):
+        b = Gtk.Button(label=label); b.get_style_context().add_class("shut")
+        b.connect("clicked", lambda *a: sh(action)); b.connect("enter-notify-event", lambda *a: hide_sub())
+        return b
+    foot.pack_start(fbtn("settings", HSET), False, False, 0)
+    foot.pack_end(fbtn("log off", HS + " logout"), False, False, 0)
+    col.pack_start(foot, False, False, 6)
+    srow = Gtk.Box(); srow.get_style_context().add_class("hc-power")
+    shut = Gtk.Button(label="shut down"); shut.get_style_context().add_class("shut")
+    shut.connect("clicked", lambda *a: sh(HS + " shutdown")); shut.connect("enter-notify-event", lambda *a: hide_sub())
+    arrow = Gtk.Button(label="▸"); arrow.get_style_context().add_class("shut-arrow")
+    arrow.connect("clicked", lambda w: show_sub("power", w)); arrow.connect("enter-notify-event", lambda w, e: show_sub("power", w))
+    srow.pack_start(shut, True, True, 0); srow.pack_start(arrow, False, False, 1)
+    foot.pack_end(srow, False, False, 0)
+else:
+    menu.get_style_context().add_class("w7")
+    left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL); left.get_style_context().add_class("w7-left")
+    right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL); right.get_style_context().add_class("w7-right")
+    menu.pack_start(left, False, False, 0); menu.pack_start(right, False, False, 0)
+    # left: programs / all programs / search results
+    stack = Gtk.Stack(); stack.set_size_request(290, 300); stack.set_vhomogeneous(True)
+    pinned = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    for ic, lb, ac in [("utilities-terminal", "terminal", "xfce4-terminal"),
+                       ("system-file-manager", "files", "thunar"),
+                       ("firefox", "web browser", "firefox"),
+                       ("mail-client", "mail", MAIL),
+                       ("emote-love", "click for bunnies!", BUNNIES),
+                       ("utilities-system-monitor", "task manager", "xfce4-taskmanager"),
+                       ("preferences-system", "desktop settings", HSET)]:
+        pinned.pack_start(make_item(ic, lb, ac, 20), False, False, 0)
+    allbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    for a in apps(): allbox.pack_start(app_item(a, 18, hides=False), False, False, 0)
+    allsw = Gtk.ScrolledWindow(); allsw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC); allsw.add(allbox)
+    results = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    stack.add_named(pinned, "pinned"); stack.add_named(allsw, "all"); stack.add_named(results, "results")
+    left.pack_start(stack, True, True, 0)
+    state = {"all": False, "first": None}
+    allbtn = Gtk.Button(); allbtn.set_relief(Gtk.ReliefStyle.NONE)
+    allbtn.get_style_context().add_class("mi"); allbtn.get_style_context().add_class("item"); allbtn.get_style_context().add_class("allp")
+    abox = Gtk.Box(spacing=8); aarrow = Gtk.Label(label="▸"); alabel = Gtk.Label(label="all programs")
+    abox.pack_start(aarrow, False, False, 4); abox.pack_start(alabel, False, False, 0); allbtn.add(abox)
+    def toggle_all(*a):
+        state["all"] = not state["all"]
+        search.set_text("")
+        stack.set_visible_child_name("all" if state["all"] else "pinned")
+        aarrow.set_text("◂" if state["all"] else "▸"); alabel.set_text("back" if state["all"] else "all programs")
+    allbtn.connect("clicked", toggle_all)
+    allbtn.connect("enter-notify-event", lambda *a: hide_sub())
+    left.pack_start(sep(), False, False, 4); left.pack_start(allbtn, False, False, 0)
+    search = Gtk.SearchEntry(); search.set_placeholder_text("search programs"); search.get_style_context().add_class("search")
+    left.pack_start(search, False, False, 0)
+    def on_search(e):
+        text = e.get_text().strip().lower()
+        for c in results.get_children(): results.remove(c)
+        state["first"] = None
+        if not text:
+            stack.set_visible_child_name("all" if state["all"] else "pinned"); return
+        hits = [a for a in apps() if text in a.get_name().lower()][:8]
+        for a in hits: results.pack_start(app_item(a, 18, hides=False), False, False, 0)
+        if not hits:
+            n = Gtk.Label(label="no matches"); n.get_style_context().add_class("nomatch"); n.set_xalign(0); results.pack_start(n, False, False, 6)
+        state["first"] = hits[0] if hits else None
+        results.show_all(); stack.set_visible_child_name("results")
+    search.connect("search-changed", on_search)
+    search.connect("activate", lambda e: (state["first"].launch([], None), Gtk.main_quit()) if state["first"] else None)
+    # right: places + shut down
+    tile = Gtk.Box(); tile.get_style_context().add_class("tile"); tile.set_halign(Gtk.Align.START)
+    try:
+        tl = os.path.join(tdir, "tile-logo.png")
+        if not os.path.exists(tl): tl = os.path.join(here, "themes", "2009", "hollow-white.png")
+        pb = GdkPixbuf.Pixbuf.new_from_file_at_size(tl, 34, 34)
+        tile.pack_start(Gtk.Image.new_from_pixbuf(pb), True, True, 0)
+    except GLib.Error: pass
+    right.pack_start(tile, False, False, 0)
+    for it in [("folder-documents", "documents", thunar(D.DIRECTORY_DOCUMENTS)),
+               ("folder-pictures", "pictures", thunar(D.DIRECTORY_PICTURES)),
+               ("folder-music", "music", thunar(D.DIRECTORY_MUSIC)),
+               ("computer", "computer", "thunar"),
+               None,
+               ("preferences-system", "settings", ("sub", "settings")),
+               ("help-about", "about hde", ABOUT)]:
+        if it is None: right.pack_start(sep(), False, False, 4)
+        else: right.pack_start(make_item(*it, 16, "ritem"), False, False, 0)
+    right.pack_start(Gtk.Box(), True, True, 0)
+    srow = Gtk.Box(); srow.set_margin_top(8)
+    shut = Gtk.Button(label="shut down"); shut.get_style_context().add_class("shut")
+    shut.connect("clicked", lambda *a: sh(HS + " shutdown")); shut.connect("enter-notify-event", lambda *a: hide_sub())
+    arrow = Gtk.Button(label="▸"); arrow.get_style_context().add_class("shut-arrow")
+    arrow.connect("clicked", lambda w: show_sub("power", w)); arrow.connect("enter-notify-event", lambda w, e: show_sub("power", w))
+    srow.pack_start(shut, True, True, 0); srow.pack_start(arrow, False, False, 1)
+    right.pack_start(srow, False, False, 2)
+
+catcher.show_all(); win.show_all(); subholder.hide()
+if search is not None: search.grab_focus()
+try: Gtk.main()
+finally:
+    try:
+        if int(open(pidfile).read()) == os.getpid(): os.remove(pidfile)
+    except (FileNotFoundError, ValueError): pass

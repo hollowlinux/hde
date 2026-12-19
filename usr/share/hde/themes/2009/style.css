@@ -1,0 +1,40 @@
+/* hde theme: 2009 (windows 7 style glass) */
+* { font-family: Sans; font-size: 12px; font-weight: normal; border-radius: 0; min-height: 0; box-shadow: none; text-shadow: none; }
+window#waybar { background: transparent; color: #ffffff; }
+window#waybar.bottom { background-image: linear-gradient(to bottom, rgba(130,170,225,0.88) 0%, rgba(50,86,140,0.92) 46%, rgba(22,48,92,0.95) 50%, rgba(34,68,120,0.95) 100%); border-top: 1px solid rgba(255,255,255,0.55); }
+window#waybar.top { background-image: linear-gradient(to bottom, rgba(130,170,225,0.88) 0%, rgba(50,86,140,0.92) 46%, rgba(22,48,92,0.95) 50%, rgba(34,68,120,0.95) 100%); border-bottom: 1px solid rgba(0,0,0,0.55); }
+
+/* glass pills: info modules, workspace button, taskbar buttons */
+#cpu, #memory, #custom-date, #clock, #custom-user, #workspaces button, #custom-wsmenu, #taskbar button {
+  background-color: transparent;
+  background-image: linear-gradient(to bottom, rgba(255,255,255,0.26), rgba(255,255,255,0.06) 50%, rgba(255,255,255,0.02) 51%, rgba(255,255,255,0.12));
+  color: #ffffff; text-shadow: 0 0 4px rgba(0,0,0,0.9);
+  border: 1px solid rgba(255,255,255,0.38); border-radius: 3px;
+  padding: 0 10px; margin: 3px 2px;
+}
+#workspaces { margin: 0; }
+#workspaces button { margin-right: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; min-width: 40px; }
+#custom-wsmenu { margin-left: 0; padding: 0 6px; border-left-width: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; }
+#taskbar button { padding: 0 6px; margin: 3px 2px; }
+#cpu:hover, #memory:hover, #custom-date:hover, #clock:hover, #custom-user:hover, #workspaces button:hover, #custom-wsmenu:hover, #taskbar button:hover {
+  background-image: linear-gradient(to bottom, rgba(200,230,255,0.6), rgba(130,180,235,0.28) 50%, rgba(90,150,225,0.2) 51%, rgba(170,215,250,0.4));
+  border-color: rgba(225,242,255,0.85);
+}
+#taskbar button.active, #workspaces button.active {
+  background-image: linear-gradient(to bottom, rgba(215,235,255,0.6), rgba(120,170,230,0.36) 50%, rgba(90,145,220,0.3) 51%, rgba(180,220,252,0.5));
+  border-color: rgba(255,255,255,0.75);
+}
+#tray { background: transparent; padding: 0 6px; margin: 3px 2px; }
+
+/* the start orb */
+#custom-start {
+  min-width: 38px; min-height: 38px; margin: 1px 6px 1px 6px; padding: 0; border: none; border-radius: 50%;
+  background-color: transparent; background-repeat: no-repeat; background-position: center;
+  background-image: url("hollow-white.png"), url("orb.svg"); background-size: 24px auto, 100% 100%;
+}
+#custom-start:hover { background-image: url("hollow-white.png"), url("orb-hover.svg"); }
+
+/* menus */
+menu { background: #f1f5fb; color: #000000; border: 1px solid #8ea9cb; border-radius: 4px; padding: 3px; }
+menuitem { padding: 6px 28px 6px 12px; background: transparent; color: #000000; border: 1px solid transparent; border-radius: 3px; }
+menuitem:hover { background-image: linear-gradient(to bottom, #eef6fe, #c9def6); border-color: #7da2ce; color: #000000; }

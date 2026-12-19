@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""hde-wallpaper: put the right wallpaper on every monitor.
+  hde-wallpaper            apply now (does nothing if nothing changed)
+  hde-wallpaper --dry      show what it would run, start nothing
+  hde-wallpaper list       wallpapers you can pick (name, where it lives)
+  hde-wallpaper outputs    monitor names ("vertical" after the name when it is portrait)
+choose with hde-config:
+  hde-config set wallpaper.file 2009-main.png                all monitors (each theme sets a default)
+  hde-config set wallpaper.output.DP-1 ~/Pictures/x.png      one monitor only
+  hde-config set wallpaper.fit_portrait tile                 fill | fit | stretch | center | tile (vertical monitors)
+  hde-config set wallpaper.output_fit.DP-1 fit               fit for one monitor
+  hde-config reset wallpaper.output.DP-1
+your own files: ~/Pictures/wallpapers (or any full path). images use swaybg, mp4/webm/mkv/gif use mpvpaper.
+test without a screen: --outputs DP-1,HDMI-A-1:v --dry   (:v = vertical)
+"""
+import os, re, sys, json, signal, subprocess, time
+here = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.join(here, "lib"))
+import hde_conf as C
+
+USERDIR = f"{C.HOME}/Pictures/wallpapers"
+BUILTIN = f"{C.ROOT}/wallpapers"
+IMG = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
+VID = (".mp4", ".webm", ".mkv", ".gif", ".mov")
+FITS = ("fill", "fit", "stretch", "center", "tile")
+STATE = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "hde-wallpaper.json")
+
+
+def available():
+    out = []
+    for d, src in ((BUILTIN, "built in"), (USERDIR, "yours")):
+        try:
+            for f in sorted(os.listdir(d)):
+                if f.lower().endswith(IMG + VID):
+                    out.append((f, src, f"{d}/{f}"))
+        except FileNotFoundError:
+            pass
+    return out
+
+
+def find(name):
+    if not name or name == "default":
+        return None
+    p = os.path.expanduser(str(name))
+    if os.path.isabs(p):
+        return p if os.path.isfile(p) else None
+    for d in (USERDIR, BUILTIN):
+        if os.path.isfile(f"{d}/{p}"):
+            return f"{d}/{p}"
+    return None
+
+
+def outputs():
+    """[(name, is_vertical)] for enabled monitors, from wlr-randr (rotation counted)."""
+    try:
+        txt = subprocess.run(["wlr-randr"], capture_output=True, text=True, timeout=5).stdout
+    except Exception:
+        return []
+    mons, cur = [], None
+    for l in txt.splitlines():
+        if l and not l[0].isspace():
+            cur = dict(name=l.split()[0], w=0, h=0, t="normal", on=True); mons.append(cur)
+        elif cur:
+            s = l.strip()
+            if s.startswith("Enabled:"):
+                cur["on"] = s.split()[1] == "yes"
+            elif s.startswith("Transform:"):
+                cur["t"] = s.split(":", 1)[1].strip()
+            elif "current" in s and "px" in s:
+                m = re.match(r"(\d+)x(\d+)", s)
+                if m:
+                    cur["w"], cur["h"] = int(m[1]), int(m[2])
+    res = []
+    for m in mons:
+        if not m["on"]:
+            continue
+        w, h = (m["h"], m["w"]) if m["t"] in ("90", "270", "flipped-90", "flipped-270") else (m["w"], m["h"])
+        res.append((m["name"], h > w > 0))
+    return res
+
+
+def plan(cfg, outs):
+    """[(output or None, file, fit)]"""
+    fb = f"{C.ROOT}/themes/{cfg.theme}/wallpaper.png"
+    if not os.path.isfile(fb):
+        fb = "/usr/share/hollow/wallpaper.png"
+    per, perfit = cfg.dynamic("wallpaper.output"), cfg.dynamic("wallpaper.output_fit")
+    glob = cfg.get("wallpaper.file")
+    res = []
+    for o, vert in (outs or [(None, False)]):
+        f = (find(per.get(o)) if o else None) or find(glob) or fb
+        fit = perfit.get(o) if o else None
+        if fit not in FITS:
+            fit = cfg.get("wallpaper.fit_portrait" if vert else "wallpaper.fit")
+        res.append((o, f, fit))
+    return res
+
+
+MPV_FIT = {"fill": "panscan=1.0", "fit": "", "stretch": "keepaspect=no", "center": "video-unscaled=yes", "tile": "panscan=1.0"}
+
+
+def commands(pl, bg):
+    cmds, imgs = [], []
+    for o, f, fit in pl:
+        if f.lower().endswith(VID):
+            opts = ("no-audio loop hwdec=auto really-quiet " + MPV_FIT[fit]).strip()
+            cmds.append(["mpvpaper", "-p", "-l", "bottom", "-o", opts, o or "ALL", f])
+        else:
+            imgs += ["-o", o or "*", "-i", f, "-m", fit, "-c", bg.lstrip("#")]
+    return ([["swaybg"] + imgs] if imgs else []) + cmds
+
+
+def alive(p):
+    try:
+        os.kill(p, 0)
+        return True
+    except OSError:
+        return False
+
+
+def main(a):
+    if a[:1] in (["-h"], ["--help"], ["help"]):
+        print(__doc__); return 0
+    if a[:1] == ["list"]:
+        for f, src, p in available():
+            print(f"{f}\t{src}")
+        return 0
+    if a[:1] == ["outputs"]:
+        for n, v in outputs():
+            print(n + (" vertical" if v else ""))
+        return 0
+    outs = outputs()
+    if "--outputs" in a:
+        outs = [(x.split(":")[0], x.endswith(":v")) for x in a[a.index("--outputs") + 1].split(",")]
+    cfg = C.Config()
+    cmds = commands(plan(cfg, outs), cfg.get("wallpaper.bg"))
+    if "--dry" in a:
+        for c in cmds:
+            print(" ".join(c))
+        return 0
+    sig = json.dumps(cmds)
+    try:
+        st = json.load(open(STATE))
+    except (OSError, ValueError):
+        st = {"sig": "", "pids": []}
+    if st["sig"] == sig and st["pids"] and all(alive(p) for p in st["pids"]):
+        return 0
+    new = []
+    for c in cmds:
+        try:
+            new.append(subprocess.Popen(c, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                        stdin=subprocess.DEVNULL, start_new_session=True).pid)
+        except OSError as ex:
+            print(f"hde-wallpaper: cannot start {c[0]}: {ex}", file=sys.stderr)
+    time.sleep(0.4)   # new one is up before the old one goes, so no flash
+    for p in st["pids"]:
+        try:
+            os.kill(p, signal.SIGTERM)
+        except OSError:
+            pass
+    json.dump({"sig": sig, "pids": new}, open(STATE, "w"))
+    return 0
+
+
+sys.exit(main(sys.argv[1:]))

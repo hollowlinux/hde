@@ -1,0 +1,12 @@
+#!/bin/sh
+# hde-launch: start the hde desktop as a real wayland session (what the "hde" login entry runs).
+# labwc uses ~/.config/labwc (hde-config keeps rc.xml there); hde-autostart brings up the bar and the small daemons.
+here="$(dirname "$(readlink -f "$0")")"
+# in a vm (virtio-gpu) the hardware cursor shows upside down: use the software cursor there
+grep -qi -E "qemu|kvm|virtual|vmware|innotek|xen" /sys/class/dmi/id/product_name /sys/class/dmi/id/sys_vendor 2>/dev/null && export WLR_NO_HARDWARE_CURSORS=1
+export XDG_CURRENT_DESKTOP=hde XDG_SESSION_DESKTOP=hde XDG_SESSION_TYPE=wayland MOZ_ENABLE_WAYLAND=1
+if [ -z "$DBUS_SESSION_BUS_ADDRESS" ] && command -v dbus-run-session >/dev/null; then
+    exec dbus-run-session -- "$0" "$@"
+fi
+mkdir -p "$HOME/.config/labwc" "$HOME/.config/hde" "$HOME/.local/state/hde"
+exec labwc -C "$HOME/.config/labwc" -s "$here/hde-autostart"
